@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { splitList } from './links.ts';
 
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const envFile = resolve(root, '.env');
@@ -21,13 +22,21 @@ export const config = {
   port: number('PORT', 4600),
   dataDir: resolve(root, text('PROSCENIUM_DATA_DIR') ?? './data'),
   maxUploadBytes: number('PROSCENIUM_MAX_UPLOAD_MB', 2048) * 1024 * 1024,
-  ado: { orgUrl: text('ADO_ORG_URL')?.replace(/\/+$/, '') ?? null, project: text('ADO_PROJECT'), pat: text('ADO_PAT') },
+  ado: {
+    links: [
+      ...splitList(text('ADO_LINKS')),
+      // The first version used these two settings.
+      ...(text('ADO_ORG_URL') && text('ADO_PROJECT') ? [`${text('ADO_ORG_URL')!.replace(/\/+$/, '')}/${encodeURIComponent(text('ADO_PROJECT')!)}`] : []),
+    ],
+    pat: text('ADO_PAT'),
+  },
+  testRepo: text('TEST_REPO'),
   datadog: {
     site: text('DD_SITE'),
     apiKey: text('DD_API_KEY'),
     appKey: text('DD_APP_KEY'),
     env: text('DD_ENV'),
-    services: (text('DD_SERVICES') ?? '').split(',').map(s => s.trim()).filter(Boolean),
+    services: splitList(text('DD_SERVICES')),
   },
 };
 

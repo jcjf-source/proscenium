@@ -1,0 +1,40 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { samples } from './helpers.ts';
+
+const manifest = JSON.parse(await readFile(join(samples, 'manifest.json'), 'utf8')) as { name: string; branch: string; files: string[]; startedAt: string }[];
+
+/** Answers like Azure DevOps, serving the sample reports as pipeline artifacts. */
+export function fakeAdo(origin = 'https://dev.azure.com') {
+  const log: { url: string; authorization: string | null }[] = [];
+  const builds = manifest.map((m, i) => ({
+    id: 500 + i, buildNumber: `20261231.${i + 1}`, definition: { name: i === 4 ? 'PR checks' : 'Nightly UI tests' }, result: i > 3 || i === 2 ? 'failed' : 'succeeded',
+    sourceBranch: i === 4 ? 'refs/pull/318/merge' : 'refs/heads/main', sourceVersion: 'a'.repeat(40), finishTime: m.startedAt, triggerInfo: i === 4 ? { 'pr.number': '318', 'pr.sourceBranch': 'refs/heads/feature/product-page' } : {},
+    files: m.files,
+  }));
+  const plain = { ...builds[0], id: 600, buildNumber: '20261231.9', definition: { name: 'Deploy' }, files: [] as string[] };
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8' } });
+  const handler = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = new URL(String(input));
+    log.push({ url: url.href, authorization: new Headers(init?.headers).get('authorization') });
+    if (!new Headers(init?.headers).get('authorization')) return new Response('<html>Sign in</html>', { status: 203, headers: { 'content-type': 'text/html' } });
+    const file = url.pathname.match(/\/_download\/(.+)$/);
+    if (file) return file[1] === 'drop' ? new Response(await readFile(join(samples, 'empty.zip')).catch(() => Buffer.from('504b0506' + '00'.repeat(18), 'hex'))) : new Response(await readFile(join(samples, file[1])));
+    const path = url.pathname.split('/_apis/')[1] ?? '';
+    const one = path.match(/^build\/builds\/(\d+)(\/artifacts)?$/);
+    if (one) {
+      const b = [...builds, plain].find(x => x.id === Number(one[1]));
+      if (!b) return json({ message: 'no' }, 404);
+      if (!one[2]) return json(b);
+      return json({ value: [
+        { name: 'drop', resource: { type: 'PipelineArtifact', downloadUrl: `${origin}/_download/drop`, properties: { artifactsize: '900000000' } } },
+        ...b.files.map((f, i) => ({ name: f.includes('html') ? 'playwright-report' : `blob-report-${i + 1}`, resource: { type: 'PipelineArtifact', downloadUrl: `${origin}/_download/${f}`, properties: { artifactsize: '600000' } } })),
+      ] });
+    }
+    if (path === 'build/builds') return json({ value: [...builds, plain].reverse() });
+    if (path.startsWith('build/definitions/')) return json({ name: 'Nightly UI tests' });
+    if (path.startsWith('git/repositories/')) return json({ id: 'guid-1', name: 'ui-tests' });
+    return json({ message: 'no' }, 404);
+  };
+  return { fetch: handler as typeof fetch, log };
+}

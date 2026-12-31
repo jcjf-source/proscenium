@@ -6,7 +6,9 @@ import { createRoot } from 'react-dom/client';
 import type { ImportResult } from '../../shared/types.ts';
 import { Logo } from './bits.tsx';
 import { ConnectionsPage } from './ConnectionsPage.tsx';
+import { CronPage } from './CronPage.tsx';
 import { ImportDialog } from './ImportDialog.tsx';
+import { PipelinesPage } from './PipelinesPage.tsx';
 import { RunPage } from './RunPage.tsx';
 import { RunsPage } from './RunsPage.tsx';
 import { TestPage } from './TestPage.tsx';
@@ -61,7 +63,7 @@ function App() {
     <>
       <header className="bar">
         <a className="brand" href="#/"><Logo />Proscenium</a>
-        <nav aria-label="Main"><a href="#/" aria-current={page === '' ? 'page' : undefined}>Runs</a><a href="#/connections" aria-current={page === 'connections' ? 'page' : undefined}>Connections</a></nav>
+        <nav aria-label="Main"><a href="#/" aria-current={page === '' ? 'page' : undefined}>Runs</a><a href="#/pipelines" aria-current={page === 'pipelines' ? 'page' : undefined}>Pipelines</a><a href="#/cron" aria-current={page === 'cron' ? 'page' : undefined}>Cron jobs</a><a href="#/connections" aria-current={page === 'connections' ? 'page' : undefined}>Connections</a></nav>
         <button className="icon" onClick={flip} aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`} title={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`}>
           <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.700" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             {theme === 'light' ? <path d="M16.500 11.800A7 7 0 0 1 8.200 3.500a7 7 0 1 0 8.300 8.300z" /> : <><circle cx="10" cy="10" r="3.400" /><path d="M10 2v1.600M10 16.400V18M2 10h1.600M16.400 10H18M4.350 4.350l1.130 1.130M14.520 14.520l1.130 1.130M4.350 15.650l1.130-1.130M14.520 5.480l1.130-1.130" /></>}
@@ -69,7 +71,7 @@ function App() {
         </button>
         <button className="button" onClick={() => setFiles([])}>Import</button>
       </header>
-      {page === 'runs' && id ? <RunPage key={id} id={id} /> : page === 'tests' && id ? <TestPage id={id} /> : page === 'connections' ? <ConnectionsPage /> : <RunsPage key={version} onImport={() => setFiles([])} />}
+      {page === 'runs' && id ? <RunPage key={id} id={id} /> : page === 'tests' && id ? <TestPage id={id} /> : page === 'pipelines' ? <PipelinesPage /> : page === 'cron' ? <CronPage id={id} /> : page === 'connections' ? <ConnectionsPage /> : <RunsPage key={version} onImport={() => setFiles([])} />}
       {files && <ImportDialog files={files} onFiles={setFiles} onClose={() => setFiles(null)} onDone={done} />}
       {dragging && <div className="drop-anywhere" aria-hidden="true"><strong>Drop to import</strong></div>}
     </>

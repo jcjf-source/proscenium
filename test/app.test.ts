@@ -3,11 +3,12 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { createApp } from '../server/app.ts';
+import { Connections, type Deps } from '../server/connections.ts';
 import { runDoctor } from '../server/doctor.ts';
 import type { Config } from '../server/env.ts';
 import { jsonReport, samples, setup } from './helpers.ts';
 
-const base = (dataDir: string): Config => ({ port: 1, dataDir, maxUploadBytes: 5_000_000, ado: { orgUrl: null, project: null, pat: null }, datadog: { site: null, apiKey: null, appKey: null, env: null, services: [] } });
+const base = (dataDir: string): Config => ({ port: 1, dataDir, maxUploadBytes: 5_000_000, testRepo: null, ado: { links: [], pat: null }, datadog: { site: null, apiKey: null, appKey: null, env: null, services: [] } });
 async function start(t: TestContext, change: Partial<Config> = {}) {
   const s = await setup(t);
   const app = createApp(s.store, { ...base(join(s.dir, 'data')), ...change });
@@ -50,18 +51,22 @@ test('refuses other hosts, other origins, path traversal and oversized files', a
   assert.match((await big.json() as { error: string }).error, /over the 0 MB limit/);
 });
 
-test('doctor explains each setup problem without leaking keys', async () => {
-  const cfg = { ...base(process.cwd()), ado: { orgUrl: 'https://dev.azure.com/x', project: 'P', pat: null }, datadog: { site: 'datadoghq.eu', apiKey: 'KEY1', appKey: 'KEY2', env: 'staging', services: ['a', 'b'] } };
+test('doctor explains each setup problem without leaking keys', async t => {
+  const { store } = await setup(t);
+  const cfg = { ...base(process.cwd()), ado: { links: ['https://dev.azure.com/x/P', 'nonsense'], pat: null }, datadog: { site: 'datadoghq.eu', apiKey: 'KEY1', appKey: 'KEY2', env: 'staging', services: ['a', 'b'] } };
   const reply = (status: number, body: unknown = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
   const sent: string[] = [];
-  const good = await runDoctor(cfg, {
+  const run = (deps: Deps) => runDoctor(cfg, new Connections(cfg, store, deps), deps);
+  const good = await run({
     az: async () => ({ ok: true, missing: false, out: 'TOKEN' }),
-    fetch: (async (url: string, init?: RequestInit) => { sent.push(String(init?.body ?? '')); return String(url).includes('spans') ? reply(200, { data: [{}] }) : reply(200); }) as typeof fetch,
+    fetch: (async (url: string, init?: RequestInit) => { sent.push(String(init?.body ?? '')); return String(url).includes('spans') ? reply(200, { data: [{}] }) : reply(200, { series: [{}] }); }) as typeof fetch,
   });
-  assert.ok(good.filter(c => c.group !== 'This app').every(c => c.status === 'ok'), JSON.stringify(good));
+  assert.deepEqual(good.filter(c => c.status === 'fail').map(c => c.label), ['Link']);
+  assert.ok(good.some(c => c.label === 'P' && c.status === 'ok') && good.some(c => c.id === 'dd-cron' && c.status === 'ok'), JSON.stringify(good));
   assert.ok(sent.some(b => b.includes('service:(\\"a\\" OR \\"b\\") env:staging')));
-  const bad = await runDoctor(cfg, { az: async () => ({ ok: false, missing: true, out: '' }), fetch: (async (url: string) => (String(url).includes('spans') ? reply(403) : reply(200))) as typeof fetch });
+  const bad = await run({ az: async () => ({ ok: false, missing: true, out: '' }), fetch: (async (url: string) => (/spans|v1.query/.test(String(url)) ? reply(403) : reply(200))) as typeof fetch });
   assert.match(bad.find(c => c.id === 'ado-auth')!.detail, /isn’t installed/);
   assert.match(bad.find(c => c.id === 'dd-traces')!.fix!, /apm_read/);
+  assert.match(bad.find(c => c.id === 'dd-cron')!.fix!, /timeseries_query/);
   assert.doesNotMatch(JSON.stringify([...good, ...bad]), /KEY1|KEY2|TOKEN/);
 });

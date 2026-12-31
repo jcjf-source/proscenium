@@ -9,19 +9,19 @@ The tests, Datadog and Azure DevOps are on a different machine from the one this
 - Blob, HTML and JSON reports, including nested zips
 - Failures grouped by error, with history across runs
 - Trace viewer, screenshots and console output for each attempt
-- Connection checks for Azure DevOps and Datadog
+- Connection checks
 
 Grouping works on error text, so it finds patterns, not root causes. In the sample run "Nightly 1045", one payment outage shows up as two patterns: a missing confirmation message, and a 503 from the API. Joining those is what stage 3 is for.
 
-**Before moving on:** import a few real reports. Check that the grouping makes sense and that `doctor` passes on the target machine.
+## 2. Connect (built, not yet tried against real services)
 
-## 2. Import from Azure DevOps
+- Azure DevOps: takes project, pipeline, build, pull request and repo links, and imports the report artifacts from their builds
+- Test repository: each test's code, and what changed since it last passed
+- Cron job dashboards from Datadog: Kubernetes metrics, monitors and log searches
 
-- List recent pipeline runs and import their report artifacts without downloading by hand
-- Record the build, branch and commit
-- Sign in with `az login`, or `ADO_PAT` where the CLI isn't available. Read-only.
+All of it is read-only. It was built from the public API documentation and tested against stand-ins, so expect to adjust something on first contact.
 
-**Needs:** the pipeline names, and the artifact name the reports are published under.
+**Before moving on:** run `npm run doctor` on the target machine, import a few real builds, and compare a cron dashboard with what Datadog and the cluster say.
 
 ## 3. Match failures to Datadog
 

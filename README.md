@@ -35,9 +35,35 @@ Drop files anywhere in the app.
 
 Blob reports are merged by the Playwright version installed here, which must be at least as new as the one that made them. To update it: `npm install @playwright/test@latest`
 
+## Azure DevOps
+
+Put links in `ADO_LINKS`, or paste them on the **Pipelines** page. Project, pipeline, build, pull request and repo links all work, including from your own Azure DevOps Server.
+
+Each build shows which artifacts look like Playwright reports, judged by name. Only those are downloaded, and shards are merged into one run. If they turn out to hold no report, the build's other artifacts are tried. A build is only imported once.
+
+Sign in with `az login`, or set `ADO_PAT`. Nothing in Azure DevOps is changed.
+
+## Test repository
+
+Set `TEST_REPO` to an Azure DevOps or GitHub link, or a local folder. Each test then shows its code, and what changed in the repo since it last passed. Links are copied into `data/repos/`; a local folder is read where it is, and never changed.
+
+If the build's commit isn't in that repo, because the pipeline builds the app and not the tests, commits are matched by date instead. The page says when that happens.
+
+## Cron jobs
+
+A dashboard on the **Cron jobs** page can mix three things:
+
+| Source | What it shows |
+| --- | --- |
+| Kubernetes cron jobs | Every job matching some tags. Needs Datadog's Kubernetes State Metrics |
+| Datadog monitors | The state of monitors you already have |
+| A job from logs | Runs of any other job, found with a log search |
+
+Kubernetes results are worked out from how long ago each job last started and last succeeded. For jobs that run more often than Datadog's data points, single failures can be missed. Nothing in Datadog is changed.
+
 ## Your data
 
-- Everything stays in `data/` on this machine. Nothing is uploaded.
+- Everything stays in `data/` on this machine, including the copy of the test repository. Your reports aren't uploaded anywhere.
 - The app only listens on localhost and has no login.
 - Tokens, cookies and passwords are removed from error text, console output and text attachments on import. This is best effort. **Traces, screenshots and videos are stored as they are**, and can contain secrets.
 

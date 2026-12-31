@@ -18,6 +18,8 @@ export interface RunSummary {
   globalErrors: string[];
   counts: Counts;
   causes: number;
+  /** The build this came from, when it was downloaded from Azure DevOps. */
+  sourceUrl: string | null;
 }
 
 export interface TestSummary {
@@ -76,3 +78,53 @@ export type CheckStatus = 'ok' | 'warn' | 'fail' | 'off';
 export interface Check { id: string; group: string; label: string; status: CheckStatus; detail: string; fix?: string }
 
 export interface ImportResult { runs: { id: string; name: string }[] }
+
+export interface PipelineSource { id: string; url: string; label: string; origin: 'env' | 'app'; error: string | null }
+export interface PipelineArtifact { name: string; size: number | null; wanted: boolean }
+export interface PipelineBuild {
+  id: number;
+  number: string;
+  pipeline: string;
+  branch: string | null;
+  commit: string | null;
+  result: string;
+  finishedAt: number | null;
+  url: string;
+  artifacts: PipelineArtifact[];
+  /** Judged from artifact names, before anything is downloaded. */
+  hasReport: boolean;
+  runId: string | null;
+  busy: boolean;
+}
+export type ImportEvent = { text: string; fraction: number | null } | { done: { id: string; name: string } } | { error: string };
+
+export interface RepoCommit { sha: string; author: string; date: number; subject: string; url: string | null }
+export type TestSource =
+  | { status: 'off' }
+  | { status: 'missing' | 'error'; message: string }
+  | {
+    status: 'ok'; path: string; url: string | null; revision: string; basis: 'commit' | 'date' | 'latest'; line: number; code: string[]; commits: RepoCommit[];
+    since: { runId: string; runName: string; file: RepoCommit[]; total: number; exact: boolean } | null;
+  };
+
+export type CronSource =
+  | { type: 'kubernetes'; filter: string }
+  | { type: 'monitors'; query: string }
+  | { type: 'logs'; name: string; success: string; failure: string; everyMinutes: number | null };
+export interface CronDashboard { id: string; name: string; sources: CronSource[] }
+export type CronStatus = 'ok' | 'failed' | 'late' | 'running' | 'suspended' | 'unknown';
+export type CronCell = 'ok' | 'failed' | 'mixed' | 'unknown' | 'none';
+export interface CronJob {
+  key: string;
+  name: string;
+  group: string;
+  status: CronStatus;
+  reason: string;
+  lastRun: number | null;
+  lastSuccess: number | null;
+  /** Oldest first, covering the whole range. Null when the source has no history. */
+  history: CronCell[] | null;
+  url: string | null;
+}
+export interface CronView { dashboard: CronDashboard; range: CronRange; from: number; to: number; jobs: CronJob[]; problems: string[] }
+export type CronRange = '24h' | '7d';

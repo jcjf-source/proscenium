@@ -4,14 +4,18 @@ import { createReadStream, existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, posix, resolve, sep } from 'node:path';
-import { Archive, ImportError, sniff, type Entry } from './archive.ts';
+import { Archive, ImportError, NoReportError, sniff, type Entry } from './archive.ts';
 import type { Db } from './db.ts';
 import { combine, embeddedHtmlData, looksLikeJsonReport, parseHtmlReport, parseJsonReport, type ParsedAttachment, type ParsedReport } from './parse.ts';
 import { coreMessage, diagnose, redact } from './text.ts';
 import type { SourceKind } from '../shared/types.ts';
 
 export interface StagedFile { path: string; name: string }
-export interface ImportOptions { name?: string; branch?: string; isSample?: boolean; startedAt?: number }
+export interface ImportOptions {
+  name?: string; branch?: string; commit?: string; isSample?: boolean; startedAt?: number; externalId?: string; sourceUrl?: string; warnings?: string[];
+  /** Ignore files with no report in them, as long as another file has one. */
+  skipEmpty?: boolean;
+}
 
 /** Copies an attachment to `to`, or returns false when the report doesn't include the file. */
 type Fetch = (path: string, to: string) => Promise<boolean>;
@@ -62,14 +66,14 @@ async function discover(file: StagedFile, work: string, open: Archive[], depth =
     if (!report) throw new ImportError(`${file.name} isn’t a Playwright HTML report.`);
     return [{ kind: 'html', label: file.name, report, fetch: none }];
   }
-  if (type === 'unknown') throw new ImportError(`${file.name} isn’t a zip, HTML or JSON file.`);
+  if (type === 'unknown') throw new NoReportError(`${file.name} isn’t a zip, HTML or JSON file.`);
 
   const zip = await Archive.open(file.path, file.name);
   open.push(zip);
   if (zip.entries.some(e => /^[^/]+\.jsonl$/.test(e.fileName))) return [{ kind: 'blob', label: file.name, blobPath: file.path, fetch: none }];
   if (zip.entries.some(e => /^[^/]*\.?trace$/.test(e.fileName))) {
     if (depth > 0) return [];
-    throw new ImportError(`${file.name} is a single trace, not a report. Import the report it came from.`);
+    throw new NoReportError(`${file.name} is a single trace, not a report. Import the report it came from.`);
   }
 
   const found: Found[] = [];
@@ -105,7 +109,7 @@ async function discover(file: StagedFile, work: string, open: Archive[], depth =
     }
   }
   if (!found.length && depth === 0) {
-    throw new ImportError(`No Playwright report found in ${file.name}. It needs to contain a blob report, an HTML report or a JSON report.`);
+    throw new NoReportError(`No Playwright report found in ${file.name}. It needs to contain a blob report, an HTML report or a JSON report.`);
   }
   return found;
 }
@@ -195,10 +199,13 @@ export class Store {
   /** Imports files as a single run. */
   async import(files: StagedFile[], work: string, options: ImportOptions = {}): Promise<{ id: string; name: string }> {
     const open: Archive[] = [];
-    const warnings: string[] = [];
+    const warnings: string[] = [...(options.warnings ?? [])];
     try {
       const all: Found[] = [];
-      for (const file of files) all.push(...await discover(file, work, open));
+      for (const file of files) {
+        try { all.push(...await discover(file, work, open)); } catch (e) { if (!options.skipEmpty || !(e instanceof NoReportError)) throw e; }
+      }
+      if (!all.length) throw new NoReportError('None of these files contain a Playwright report.');
 
       // One artifact often holds the same run in several formats. Use the richest one only.
       const kind = (['blob', 'html', 'json'] as const).find(k => all.some(f => f.kind === k))!;
@@ -233,9 +240,9 @@ export class Store {
     const addAttachment = db.prepare('INSERT INTO attachments (attempt_id, name, content_type, sha, size) VALUES (?,?,?,?,?)');
     db.exec('BEGIN');
     try {
-      db.prepare('INSERT INTO runs (id, name, imported_at, started_at, duration_ms, source, files, branch, commit_sha, pw_version, is_sample, warnings, global_errors) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)').run(
+      db.prepare('INSERT INTO runs (id, name, imported_at, started_at, duration_ms, source, files, branch, commit_sha, pw_version, is_sample, warnings, global_errors, external_id, source_url) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(
         id, name, Date.now(), Math.round(options.startedAt ?? report.startedAt), report.durationMs, kind, JSON.stringify(parts > files.length ? [...files.map(f => f.name), `${parts} shards`] : files.map(f => f.name)),
-        options.branch ?? report.branch, report.commit, report.version, options.isSample ? 1 : 0, JSON.stringify(warnings), JSON.stringify(report.globalErrors.map(redact)));
+        options.branch ?? report.branch, report.commit ?? options.commit ?? null, report.version, options.isSample ? 1 : 0, JSON.stringify(warnings), JSON.stringify(report.globalErrors.map(redact)), options.externalId ?? null, options.sourceUrl ?? null);
       for (const test of report.tests) {
         const error = test.outcome === 'failed' || test.outcome === 'flaky' ? test.attempts.find(a => a.errors.length)?.errors[0] : undefined;
         const failing = test.outcome === 'failed' || test.outcome === 'flaky';

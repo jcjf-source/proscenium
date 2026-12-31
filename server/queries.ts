@@ -8,7 +8,7 @@ function toRun(r: Row): RunSummary {
   return {
     id: r.id, name: r.name, startedAt: r.started_at, durationMs: r.duration_ms, source: r.source, files: JSON.parse(r.files), branch: r.branch, commit: r.commit_sha,
     playwrightVersion: r.pw_version, isSample: !!r.is_sample, warnings: JSON.parse(r.warnings), globalErrors: JSON.parse(r.global_errors),
-    counts: { passed: r.passed ?? 0, failed: r.failed ?? 0, flaky: r.flaky ?? 0, skipped: r.skipped ?? 0 } satisfies Counts, causes: r.causes ?? 0,
+    counts: { passed: r.passed ?? 0, failed: r.failed ?? 0, flaky: r.flaky ?? 0, skipped: r.skipped ?? 0 } satisfies Counts, causes: r.causes ?? 0, sourceUrl: r.source_url ?? null,
   };
 }
 const toTest = (t: Row): TestSummary => ({
@@ -60,4 +60,14 @@ export function getTest(db: Db, id: number): TestDetail | null {
     WHERE t.key = ? AND r.is_sample = ? GROUP BY r.id ORDER BY r.started_at DESC LIMIT 20`).all(row.key, run.isSample ? 1 : 0) as Row[]).reverse()
     .map(h => ({ runId: h.run_id as string, runName: h.name as string, startedAt: h.started_at as number, testId: h.id as number, outcome: h.outcome as Outcome }));
   return { test: toTest(row), run, attempts, headline: row.headline, kind: row.kind, history };
+}
+
+/** What's needed to find a test in the repository: its run, and the last earlier run it passed in. */
+export function getTestOrigin(db: Db, id: number) {
+  const t = db.prepare('SELECT t.*, r.name run_name, r.started_at, r.branch, r.commit_sha, r.is_sample FROM tests t JOIN runs r ON r.id = t.run_id WHERE t.id = ?').get(id) as Row | undefined;
+  if (!t) return null;
+  const ref = (r: Row, runId: string) => ({ id: runId, name: r.run_name as string, startedAt: r.started_at as number, branch: r.branch as string | null, commit: r.commit_sha as string | null });
+  const pass = t.outcome === 'passed' ? undefined : db.prepare(`SELECT r.id rid, r.name run_name, r.started_at, r.branch, r.commit_sha FROM tests t JOIN runs r ON r.id = t.run_id
+    WHERE t.key = ? AND t.outcome = 'passed' AND r.is_sample = ? AND r.started_at < ? ORDER BY r.started_at DESC LIMIT 1`).get(t.key, t.is_sample, t.started_at) as Row | undefined;
+  return { test: { file: t.file as string, line: t.line as number, title: t.title as string }, run: ref(t, t.run_id), lastPass: pass ? ref(pass, pass.rid) : null, isSample: !!t.is_sample };
 }

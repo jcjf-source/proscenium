@@ -7,10 +7,14 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { Hono, type Context } from 'hono';
 import { byteLimit, ImportError } from './archive.ts';
+import { Connections, type Deps } from './connections.ts';
 import { runDoctor } from './doctor.ts';
 import { root, type Config } from './env.ts';
 import type { StagedFile, Store } from './ingest.ts';
-import { getRun, getTest, listRuns } from './queries.ts';
+import { splitList, LinkError } from './links.ts';
+import { getRun, getTest, getTestOrigin, listRuns } from './queries.ts';
+import { RepoError } from './repo.ts';
+import type { CronRange, ImportEvent, TestSource } from '../shared/types.ts';
 
 const types: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.webmanifest': 'application/manifest+json',
@@ -20,7 +24,8 @@ const traceViewer = join(dirname(createRequire(import.meta.url).resolve('playwri
 const samplesDir = join(root, 'samples');
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 
-export function createApp(store: Store, config: Config) {
+export function createApp(store: Store, config: Config, deps: Deps = {}) {
+  const connections = new Connections(config, store, deps);
   const app = new Hono();
   const staging = join(config.dataDir, 'staging');
   const uploads = new Map<string, StagedFile[]>();
@@ -35,7 +40,7 @@ export function createApp(store: Store, config: Config) {
     c.header('Referrer-Policy', 'no-referrer');
   });
   app.onError((e, c) => {
-    if (e instanceof ImportError) return c.json({ error: e.message }, 422);
+    if (e instanceof ImportError || e instanceof LinkError) return c.json({ error: e.message }, 422);
     console.error(e);
     return c.json({ error: 'Something went wrong. The terminal running Proscenium has the details.' }, 500);
   });
@@ -52,7 +57,59 @@ export function createApp(store: Store, config: Config) {
   app.get('/api/runs/:id', c => { const run = getRun(store.db, c.req.param('id')); return run ? c.json(run) : c.json({ error: 'This run doesn’t exist any more.' }, 404); });
   app.delete('/api/runs/:id', async c => { await store.remove([c.req.param('id')]); return c.json({ ok: true }); });
   app.get('/api/tests/:id', c => { const test = getTest(store.db, Number(c.req.param('id'))); return test ? c.json(test) : c.json({ error: 'This test doesn’t exist any more.' }, 404); });
-  app.get('/api/doctor', async c => c.json(await runDoctor(config)));
+  app.get('/api/doctor', async c => c.json(await runDoctor(config, connections, deps)));
+
+  app.get('/api/tests/:id/source', async c => {
+    const { repo } = connections;
+    const origin = getTestOrigin(store.db, Number(c.req.param('id')));
+    if (!origin) return c.json({ error: 'This test doesn’t exist any more.' }, 404);
+    if (!repo) return c.json({ status: 'off' } satisfies TestSource);
+    if ('problem' in repo) return c.json({ status: 'error', message: repo.problem } satisfies TestSource);
+    try {
+      const source = await repo.ok.source(origin.test, origin.run, origin.lastPass);
+      // The samples come from a made-up project, so not finding them isn't worth mentioning.
+      return c.json(source.status === 'missing' && origin.isSample ? { status: 'off' } satisfies TestSource : source);
+    } catch (e) {
+      if (e instanceof RepoError || e instanceof ImportError) return c.json({ status: 'error', message: e.message } satisfies TestSource);
+      throw e;
+    }
+  });
+
+  app.get('/api/pipelines', c => c.json(connections.sources()));
+  app.post('/api/pipelines', async c => c.json({ ids: connections.addLinks(splitList((await c.req.json<{ links?: string }>()).links)) }));
+  app.delete('/api/pipelines/:id', c => { connections.removeLink(c.req.param('id')); return c.json({ ok: true }); });
+  app.get('/api/pipelines/:id/builds', async c => c.json(await connections.builds(c.req.param('id'))));
+  // Answers with one JSON event per line, as big artifacts can take minutes.
+  app.post('/api/pipelines/:id/builds/:build/import', c => {
+    const { id, build } = c.req.param();
+    if (!/^\d+$/.test(build)) return c.json({ error: 'Not a build number.' }, 400);
+    let open = true;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const send = (e: ImportEvent) => { if (open) try { controller.enqueue(new TextEncoder().encode(`${JSON.stringify(e)}\n`)); } catch { open = false; } };
+        const finish = () => { if (open) try { controller.close(); } catch { /* the page has gone */ } open = false; };
+        // Leaving the page doesn't cancel the import.
+        Promise.resolve().then(() => connections.importBuild(id, Number(build), (text, fraction) => send({ text, fraction }))).then(done => send({ done }), (e: unknown) => {
+          if (!(e instanceof ImportError || e instanceof LinkError)) console.error(e);
+          send({ error: e instanceof ImportError || e instanceof LinkError ? e.message : 'Something went wrong. The terminal running Proscenium has the details.' });
+        }).finally(finish);
+      },
+      cancel() { open = false; },
+    });
+    return c.body(body, 200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' });
+  });
+
+  app.get('/api/cron', c => c.json({ ready: connections.datadog.ready, dashboards: connections.dashboards() }));
+  app.post('/api/cron', async c => c.json(connections.saveDashboard(await c.req.json())));
+  app.put('/api/cron/:id', async c => c.json(connections.saveDashboard(await c.req.json(), c.req.param('id'))));
+  app.delete('/api/cron/:id', c => { connections.removeDashboard(c.req.param('id')); return c.json({ ok: true }); });
+  app.get('/api/cron/:id/view', async c => {
+    const dashboard = connections.dashboards().find(d => d.id === c.req.param('id'));
+    if (!dashboard) return c.json({ error: 'This dashboard doesn’t exist any more.' }, 404);
+    if (!connections.datadog.ready) return c.json({ error: 'Datadog isn’t set up. Add DD_SITE, DD_API_KEY and DD_APP_KEY to .env, then restart Proscenium.' }, 422);
+    const range: CronRange = c.req.query('range') === '7d' ? '7d' : '24h';
+    return c.json(await connections.datadog.view(dashboard, range, c.req.query('fresh') === '1'));
+  });
 
   app.post('/api/imports', async c => {
     const id = randomUUID();

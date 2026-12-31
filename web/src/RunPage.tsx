@@ -52,7 +52,7 @@ export function RunPage({ id }: { id: string }) {
   return (
     <main className="page run">
       <header className="run-head">
-        <p><strong>{run.name}</strong>{run.branch && <code>{run.branch}</code>}<span>{when(run.startedAt)}</span></p>
+        <p><strong>{run.name}</strong>{run.branch && <code>{run.branch}</code>}<span>{when(run.startedAt)}</span>{run.sourceUrl && <a href={run.sourceUrl} target="_blank" rel="noreferrer">Open in Azure DevOps</a>}</p>
         <h1>{title}</h1>
         <CountsBar counts={run.counts} />
         <div><Legend counts={run.counts} /><span>{testCount(run.counts)} in {duration(run.durationMs)}{fresh > 0 && `. ${plural(fresh, 'pattern')} new in this run`}</span></div>

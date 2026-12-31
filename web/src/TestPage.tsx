@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Attachment, TestDetail } from '../../shared/types.ts';
 import { duration, outcomeLabel, size, useApi, when } from './api.ts';
+import { RepoPanel } from './RepoPanel.tsx';
 import { Ansi, Headline, Mark, Problem, splitError } from './bits.tsx';
 
 const url = (a: Attachment) => `/attachments/${a.id}/${encodeURIComponent(a.name)}${a.name === 'trace' ? '.zip' : ''}`;
@@ -63,6 +64,7 @@ export function TestPage({ id }: { id: string }) {
           {others.length > 0 && <ul className="others">{others.map(f => <li key={f.id}><a href={url(f)} download>{f.name}</a> <small>{size(f.size)}</small></li>)}</ul>}
         </aside>
       </div>}
+      <RepoPanel testId={test.id} failing={test.outcome === 'failed' || test.outcome === 'flaky'} />
       {files.some(f => f.missing) && <p className="faint">Not included in the import: {files.filter(f => f.missing).map(f => f.name).join(', ')}</p>}
     </main>
   );

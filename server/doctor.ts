@@ -1,36 +1,15 @@
-import { execFile } from 'node:child_process';
 import { access, constants, mkdir } from 'node:fs/promises';
+import { AdoError, networkReason, type Fetcher } from './ado.ts';
+import type { Connections, Deps } from './connections.ts';
 import { hasEnvFile, type Config } from './env.ts';
 import { playwrightVersion } from './ingest.ts';
 import type { Check } from '../shared/types.ts';
 
-const ADO_RESOURCE = '499b84ac-1321-427f-aa17-267240ca5798';
-type Fetcher = typeof fetch;
-type Az = (args: string[]) => Promise<{ ok: boolean; missing: boolean; out: string }>;
-
-/** `az` is a .cmd on Windows, which needs a shell. Arguments here are always fixed strings. */
-export const runAz: Az = args => new Promise(done => {
-  execFile('az', args, { shell: process.platform === 'win32', timeout: 30_000, windowsHide: true }, (err, stdout, stderr) => {
-    const missing = !!err && (/not recognized|not found/i.test(stderr) || (err as NodeJS.ErrnoException).code === 'ENOENT');
-    done({ ok: !err, missing, out: err ? stderr.trim() : stdout.trim() });
-  });
-});
-
-const reason = (e: unknown) => {
-  const cause = (e as { cause?: { code?: string; message?: string } }).cause;
-  const code = cause?.code ?? (e as Error).name;
-  if (/CERT|SELF_SIGNED|UNABLE_TO/.test(code)) return `the TLS certificate wasn’t trusted (${code})`;
-  if (/ENOTFOUND|EAI_AGAIN/.test(code)) return 'the address couldn’t be found';
-  if (code === 'TimeoutError') return 'it didn’t answer within 15 seconds';
-  return cause?.message ?? (e as Error).message;
-};
 const networkFix = 'Check the address in .env. Behind a proxy, set HTTPS_PROXY and NODE_USE_ENV_PROXY=1 in your shell before starting the app.';
 
-export async function runDoctor(config: Config, deps: { fetch?: Fetcher; az?: Az } = {}): Promise<Check[]> {
-  const get = deps.fetch ?? fetch;
-  const az = deps.az ?? runAz;
-  const [app, ado, datadog] = await Promise.all([checkApp(config), checkAdo(config, get, az), checkDatadog(config, get)]);
-  return [...app, ...ado, ...datadog];
+export async function runDoctor(config: Config, connections: Connections, deps: Deps = {}): Promise<Check[]> {
+  const [app, ado, repo, datadog] = await Promise.all([checkApp(config), checkAdo(connections), checkRepo(connections), checkDatadog(config, deps.fetch ?? fetch)]);
+  return [...app, ...ado, ...repo, ...datadog];
 }
 
 async function checkApp(config: Config): Promise<Check[]> {
@@ -48,41 +27,28 @@ async function checkApp(config: Config): Promise<Check[]> {
   return checks;
 }
 
-async function checkAdo({ ado }: Config, get: Fetcher, az: Az): Promise<Check[]> {
+async function checkAdo(connections: Connections): Promise<Check[]> {
   const group = 'Azure DevOps';
-  const checks: Check[] = [];
-  let authorization: string | null = null;
-  if (!ado.orgUrl) return [{ id: 'ado', group, label: 'Organisation', status: 'off', detail: 'Not set up.', fix: 'Set ADO_ORG_URL and ADO_PROJECT in .env.' }];
-  if (!/^https:\/\//.test(ado.orgUrl)) return [{ id: 'ado', group, label: 'Organisation', status: 'fail', detail: 'ADO_ORG_URL must start with https://', fix: 'For example, https://dev.azure.com/my-org' }];
-
-  if (ado.pat) {
-    authorization = `Basic ${Buffer.from(`:${ado.pat}`).toString('base64')}`;
-    checks.push({ id: 'ado-auth', group, label: 'Sign-in', status: 'ok', detail: 'Using ADO_PAT from .env.' });
-  } else {
-    const token = await az(['account', 'get-access-token', '--resource', ADO_RESOURCE, '--query', 'accessToken', '-o', 'tsv']);
-    if (token.ok && token.out) {
-      authorization = `Bearer ${token.out}`;
-      checks.push({ id: 'ado-auth', group, label: 'Sign-in', status: 'ok', detail: 'Using your az login session.' });
-    } else if (token.missing) {
-      checks.push({ id: 'ado-auth', group, label: 'Sign-in', status: 'fail', detail: 'The Azure CLI isn’t installed.', fix: 'Install it and run az login, or set ADO_PAT in .env.' });
-    } else {
-      checks.push({ id: 'ado-auth', group, label: 'Sign-in', status: 'fail', detail: 'The Azure CLI couldn’t get a token.', fix: 'Run az login, then check again.' });
+  const sources = connections.sources();
+  if (!sources.length) return [{ id: 'ado', group, label: 'Links', status: 'off', detail: 'Not set up.', fix: 'Add links on the Pipelines page, or to ADO_LINKS in .env.' }];
+  try { await connections.ado.authorization(); } catch (e) {
+    return [{ id: 'ado-auth', group, label: 'Sign-in', status: 'fail', detail: (e as AdoError).message, fix: (e as AdoError).fix }];
+  }
+  return Promise.all(sources.map(async (s): Promise<Check> => {
+    const base = { id: `ado-${s.id}`, group, label: s.label };
+    if (s.error) return { ...base, label: 'Link', status: 'fail', detail: s.error, fix: 'Copy the link again from Azure DevOps.' };
+    try { return { ...base, status: 'ok', detail: `${await connections.ado.describe(connections.link(s.id))} can be read.` }; } catch (e) {
+      if (!(e instanceof AdoError)) throw e;
+      return { ...base, status: 'fail', detail: e.message, fix: e.fix };
     }
-  }
-  if (!authorization) return checks;
+  }));
+}
 
-  const path = ado.project ? `/_apis/projects/${encodeURIComponent(ado.project)}?api-version=7.1` : '/_apis/projects?$top=1&api-version=7.1';
-  const label = ado.project ? `Project ${ado.project}` : 'Organisation';
-  try {
-    // A rejected sign-in redirects to a login page instead of returning 401.
-    const res = await get(ado.orgUrl + path, { headers: { authorization, accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(15_000) });
-    if (res.status === 200 && res.headers.get('content-type')?.includes('json')) checks.push({ id: 'ado-project', group, label, status: ado.project ? 'ok' : 'warn', detail: 'Reachable.', fix: ado.project ? undefined : 'Set ADO_PROJECT in .env.' });
-    else if (res.status === 404) checks.push({ id: 'ado-project', group, label, status: 'fail', detail: 'Not found, or you don’t have access to it.', fix: 'Check ADO_ORG_URL and ADO_PROJECT in .env.' });
-    else checks.push({ id: 'ado-project', group, label, status: 'fail', detail: `The sign-in was refused (HTTP ${res.status}).`, fix: 'Check that this account or token can read the project.' });
-  } catch (e) {
-    checks.push({ id: 'ado-project', group, label, status: 'fail', detail: `Couldn’t connect: ${reason(e)}.`, fix: networkFix });
-  }
-  return checks;
+async function checkRepo({ repo }: Connections): Promise<Check[]> {
+  const base = { id: 'repo', group: 'Test repository', label: 'Repository' };
+  if (!repo) return [{ ...base, status: 'off', detail: 'Not set up.', fix: 'Set TEST_REPO in .env to a link or a folder.' }];
+  if ('problem' in repo) return [{ ...base, status: 'fail', detail: repo.problem, fix: 'Check TEST_REPO in .env.' }];
+  try { return [{ ...base, status: 'ok', detail: await repo.ok.check() }]; } catch (e) { return [{ ...base, status: 'fail', detail: (e as Error).message, fix: 'Check TEST_REPO in .env.' }]; }
 }
 
 async function checkDatadog({ datadog: dd }: Config, get: Fetcher): Promise<Check[]> {
@@ -114,8 +80,15 @@ async function checkDatadog({ datadog: dd }: Config, get: Fetcher): Promise<Chec
         ? { id: 'dd-traces', group, label: 'Traces', status: 'ok', detail: `Found traces from the last day for ${query}.` }
         : { id: 'dd-traces', group, label: 'Traces', status: 'warn', detail: `No traces in the last day for ${query}.`, fix: 'Check DD_ENV and DD_SERVICES. Without traces, failures can only be matched to logs.' });
     }
+    const now = Math.floor(Date.now() / 1000);
+    const cron = await get(`${base}/api/v1/query?${new URLSearchParams({ from: String(now - 3600), to: String(now), query: 'max:kubernetes_state.cronjob.duration_since_last_schedule{*}' })}`, { headers: keys, signal: AbortSignal.timeout(15_000) });
+    if (cron.status === 401 || cron.status === 403) checks.push({ id: 'dd-cron', group, label: 'Kubernetes cron jobs', status: 'fail', detail: 'The application key can’t read metrics.', fix: 'Give the key the timeseries_query permission.' });
+    else if (!cron.ok) checks.push({ id: 'dd-cron', group, label: 'Kubernetes cron jobs', status: 'fail', detail: `The metric query failed (HTTP ${cron.status}).` });
+    else checks.push(((await cron.json()) as { series?: unknown[] }).series?.length
+      ? { id: 'dd-cron', group, label: 'Kubernetes cron jobs', status: 'ok', detail: 'Cron job metrics are coming in.' }
+      : { id: 'dd-cron', group, label: 'Kubernetes cron jobs', status: 'warn', detail: 'No cron job metrics in the last hour.', fix: 'Turn on kubernetes_state_core in the Datadog agent, or build dashboards from monitors or logs.' });
   } catch (e) {
-    checks.push({ id: 'dd-network', group, label: 'Connection', status: 'fail', detail: `Couldn’t connect: ${reason(e)}.`, fix: networkFix });
+    checks.push({ id: 'dd-network', group, label: 'Connection', status: 'fail', detail: `Couldn’t connect: ${networkReason(e)}.`, fix: networkFix });
   }
   return checks;
 }

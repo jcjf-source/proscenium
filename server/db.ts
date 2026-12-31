@@ -33,7 +33,12 @@ export function openDatabase(dataDir: string) {
     );
     CREATE INDEX IF NOT EXISTS attachments_attempt ON attachments(attempt_id);
     CREATE INDEX IF NOT EXISTS attachments_sha ON attachments(sha);
+    CREATE TABLE IF NOT EXISTS ado_links (url TEXT PRIMARY KEY, added_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS cron_dashboards (id TEXT PRIMARY KEY, name TEXT NOT NULL, sources TEXT NOT NULL, created_at INTEGER NOT NULL);
   `);
+  // Columns added since the first version.
+  const columns = new Set(db.prepare('PRAGMA table_info(runs)').all().map(c => c.name));
+  for (const name of ['external_id', 'source_url']) if (!columns.has(name)) db.exec(`ALTER TABLE runs ADD COLUMN ${name} TEXT`);
   return db;
 }
 export type Db = DatabaseSync;

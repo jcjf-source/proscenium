@@ -5,6 +5,8 @@ import { Transform } from 'node:stream';
 import yauzl from 'yauzl';
 
 export class ImportError extends Error {}
+/** The file is fine, but there's no Playwright report in it. */
+export class NoReportError extends ImportError {}
 
 export const MAX_ENTRIES = 200_000;
 export const MAX_EXPANDED_BYTES = 8 * 1024 ** 3;
