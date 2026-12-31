@@ -329,6 +329,16 @@ export class Reruns {
     const allowed = this.allowed();
     return Promise.all(ways.filter(w => allowed.includes(w.environment.toLowerCase())).map(async w => ({ environment: w.environment, variant: w.variant, set: w.set, project: await locate(pickConfig(root, configs, w.config)), testProject: '' })));
   }
+  /** How the tests are set up, for reading their code. Nothing is run, so it needn't be somewhere reruns are allowed. */
+  async layout(): Promise<{ project: Project; set: Record<string, string>; names: string[] }> {
+    const root = this.config.folder;
+    if (!root) throw new RerunError('Proscenium needs to know where your copy of the tests is.');
+    const configs = await findConfigs(root), [listed] = this.config.environments;
+    const ways = await findWays({ root, configs, build: null, hosts: [], project: '' }), allowed = this.allowed();
+    const way = listed ? null : ways.chooses ? ways.ways.find(w => allowed.includes(w.environment.toLowerCase())) ?? ways.ways[0] : null;
+    const config = pickConfig(root, configs, way?.config ?? null);
+    return { project: { folder: dirname(config), config, cli: '', version: '' }, set: { ...this.config.always, ...(listed?.set ?? way?.set) }, names: [...ways.names, ...this.config.environments.map(e => e.name)] };
+  }
   /** Every environment tests may be run against, and the names of those that haven't been allowed. */
   async places(): Promise<{ places: Place[]; waiting: string[] }> {
     const root = this.config.folder;

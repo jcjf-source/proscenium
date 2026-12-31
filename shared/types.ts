@@ -328,6 +328,32 @@ export interface AddressBook {
   waiting: string[];
   tests: number;
 }
+export type FindingKind = 'only' | 'unawaited' | 'unchecked' | 'flaky' | 'wait' | 'selector' | 'skipped' | 'unseen' | 'duplicate' | 'unused';
+export interface Finding { /** What was found there, in the code's own words or ours. */ text: string; code: boolean; file: string; line: number; /** The tests it affects, by their place in the list. */ tests: number[] }
+export interface SuiteTest {
+  title: string; path: string[]; file: string; line: number;
+  state: 'runs' | 'skipped' | 'sometimes';
+  /** Its most recent result in the imported runs. */
+  last: { testId: number; outcome: Outcome; at: number } | null;
+  /** How many of the imported runs it was flaky in. */
+  flaky: number;
+}
+export interface EndpointCoverage { method: string; path: string; title: string; page: number; tests: number[]; /** Tests that would call it, but are skipped. */ skipped: number[]; /** How many recorded tests called it, in traces from imported runs. */ recorded: number }
+export interface DocCoverage { id: string; name: string; endpoints: EndpointCoverage[]; /** Calls that fit this document but go to an address it doesn't list. */ elsewhere: { host: string; calls: number }[] }
+export interface SuiteCall { method: string | null; text: string; tests: number[] }
+export type SuiteScan = { status: 'setup'; message: string } | { status: 'scanning'; done: number; total: number } | {
+  status: 'done'; folder: string; at: number; files: number; tests: SuiteTest[];
+  findings: Record<FindingKind, Finding[]>;
+  docs: DocCoverage[];
+  /** Calls that aren't in any document, and how many calls have an address that can't be known. */
+  others: SuiteCall[]; unclear: number;
+  /** The imported runs it's compared with. */
+  runs: number; since: number | null;
+  /** Tests in the latest run that weren't found in the code. */
+  unknown: number;
+  /** How many recorded traces were read. */
+  traces: number; notes: string[];
+};
 export interface RerunOption {
   id: string; name: string;
   /** What tells it apart from other ways to run on the same environment, such as the type of user. */

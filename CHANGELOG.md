@@ -2,6 +2,12 @@
 
 The section for a version becomes its release notes, and is what people see in the app before they update. Keep it to plain bullet points.
 
+## 1.3.0
+
+- New Test suite page, which reads your copy of the tests without running anything. It lists every test, and points out ones worth a look: tests that check nothing, checks that aren't waited for, test.only left in, skipped tests, fixed waits, fragile selectors, tests with the same steps, and helpers nothing uses
+- It's compared with your imported runs, to show flaky tests beside likely causes in their code, and tests that no imported run includes
+- API coverage: see which endpoints in your API documents your tests call, and which they don't
+
 ## 1.2.0
 
 - See the addresses a failing test uses, worked out from your Playwright config and your tests' code without running the test. Open one to see how it's put together, and the file and line each piece comes from

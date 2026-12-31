@@ -25,11 +25,16 @@ type Value = Lit | Str | Obj | Fn | Class | Inst | Native
   | { k: 'file'; path: string } | { k: 'test'; layers: Map<string, Value>[] } | { k: 'fixtures'; get: (name: string) => Value }
   /** Things from Playwright that open pages and make calls. A base of their own replaces the project's. */
   | { k: 'page' | 'request' | 'browser'; base?: Str | null } | { k: 'module'; module: Module }
-  | { k: 'unknown'; part: AddressPart };
+  /** `web` marks something that came from Playwright, such as a locator or a response. */
+  | { k: 'unknown'; part: AddressPart; web?: boolean };
 interface Place { file: string; line: number }
 interface Module { file: string; scope: Scope; exports: Map<string, () => Value>; stars: (() => Value)[]; cjs: Obj }
-interface Suite { parent: Suite | null; title: string; hooks: { fn: Value; layers: Map<string, Value>[] }[]; uses: Value[] }
-export interface FoundTest { title: string; path: string[]; file: string; line: number; suite: Suite; fn: Value; layers: Map<string, Value>[] }
+interface Suite { parent: Suite | null; title: string; hooks: { fn: Value; layers: Map<string, Value>[] }[]; uses: Value[]; marks: Mark[] }
+/** Something that stops a test running, or runs it on its own. `sure` is false when it depends on something. */
+export interface Mark { how: 'skip' | 'fixme' | 'only' | 'fail'; sure: boolean; reason: string | null; file: string; line: number }
+export interface FoundTest { title: string; path: string[]; file: string; line: number; suite: Suite; fn: Value; layers: Map<string, Value>[]; marks: Mark[] }
+/** What following a test reached: the functions and classes that ran, as pieces of code. `body` leaves out hooks and fixtures. */
+export interface Reach { all: Set<Node>; body: Set<Node>; marks: Mark[]; /** Calls that couldn't be followed. */ lost: string[] }
 /** What a statement did, when that ends the block it's in. */
 type End = { how: 'return' | 'throw' | 'break'; value: Value; sure: boolean } | null;
 
@@ -61,8 +66,22 @@ export interface FollowOptions {
 
 const GAP = '\ufffc';
 const MOST_STEPS = 250_000, DEEPEST = 60, LONGEST = 4000, LONGEST_MS = 2000;
+const OTHER_RUNNERS = /^(?:node:test|bun:test|vitest|@?jest|mocha|ava|tap|uvu|cypress|@testing-library)\b/;
 const plugins = ['typescript', 'jsx', 'decorators', 'explicitResourceManagement'] as any[];
 const parsed = new Map<string, { at: number; ast: Node; text: string }>();
+/** A file as pieces of code, or a null `ast` when it can't be read. Unchanged files give the same pieces each time. */
+export function readCode(file: string): { ast: Node; text: string } {
+  const at = statSync(file).mtimeMs, kept = parsed.get(file);
+  if (kept?.at === at) return kept;
+  const text = readFileSync(file, 'utf8');
+  let ast: Node = null;
+  try { ast = parse(text, { sourceType: 'unambiguous', plugins, errorRecovery: true, allowReturnOutsideFunction: true }).program; } catch { /* left out */ }
+  const source = { at, ast, text };
+  parsed.delete(file);
+  if (parsed.size >= 4000) parsed.delete(parsed.keys().next().value!);
+  parsed.set(file, source);
+  return source;
+}
 const undef: Lit = { k: 'lit', v: undefined, at: null };
 const isKnownPart = (p: AddressPart) => p.kind !== 'unknown' && p.kind !== 'hidden';
 const flat = (parts: AddressPart[]) => parts.map(p => (isKnownPart(p) ? p.text : GAP)).join('');
@@ -119,6 +138,8 @@ export class Follower {
   /** Set while following something that may not happen. */
   private maybe = 0;
   private via: string[] = [];
+  /** The file being followed. */
+  private at = '';
   private opened: Address[] = [];
   private suite: Suite | null = null;
   private tests: FoundTest[] = [];
@@ -129,6 +150,9 @@ export class Follower {
   private lost = false;
   private base: AddressPart[] | null = null;
   readonly notes = new Set<string>();
+  /** What the last test reached. */
+  reach: Reach = { all: new Set(), body: new Set(), marks: [], lost: [] };
+  private inBody = false;
 
   constructor(options: FollowOptions) {
     this.o = options;
@@ -155,12 +179,23 @@ export class Follower {
     return this.guard(() => { const m = this.load(this.o.config); return m ? this.exported(m, 'default') : undef; }) ?? undef;
   }
 
+  /** Patterns for test files the config sets for itself or its projects. */
+  matches(): (string | RegExp)[] {
+    const config = this.config(), projects = this.prop(config, 'projects', null);
+    const all = [config, ...(projects.k === 'arr' ? projects.items : [])].map(c => this.prop(c, 'testMatch', null)).flatMap(v => (v.k === 'arr' ? v.items : [v]));
+    return all.flatMap<string | RegExp>(v => (v.k === 'regex' ? [v.v] : v.k === 'str' && known(v) ? [known(v)!] : []));
+  }
+  /** The folder file names are given from. */
+  get top(): string { return this.root; }
+  /** The files that have been followed so far. */
+  files(): string[] { return [...this.modules.keys()]; }
+
   /** The tests in a file, once it's been followed. */
   testsIn(file: string): FoundTest[] {
     const kept = this.found.get(file);
     if (kept) return kept;
     this.tests = [];
-    this.suite = { parent: null, title: '', hooks: [], uses: [] };
+    this.suite = { parent: null, title: '', hooks: [], uses: [], marks: [] };
     this.begin();
     this.guard(() => this.load(file));
     this.suite = null;
@@ -171,6 +206,7 @@ export class Follower {
   /** The pages and calls one test makes, including in its hooks and fixtures. `base` is what relative addresses are added to. */
   opens(test: FoundTest, base: AddressPart[] | null): Address[] {
     this.opened = [];
+    this.reach = { all: new Set(), body: new Set(), marks: [], lost: [] };
     this.begin();
     this.base = base;
     const suites: Suite[] = [];
@@ -183,8 +219,10 @@ export class Follower {
       // Some fixtures run for every test.
       for (const layer of top) for (const [name, v] of layer) if (v.k === 'arr' && known(this.prop(v.items[1] ?? undef, 'auto', null)) === 'true') this.fixture(name, top, top.length - 1, cache);
       for (const s of suites) for (const h of s.hooks) run(h.fn, h.layers);
+      this.inBody = true;
       run(test.fn, top);
     });
+    this.inBody = false;
     return this.opened;
   }
 
@@ -217,7 +255,10 @@ export class Follower {
       let given: Value | null = null;
       const use: Native = { k: 'native', call: args => { given ??= args[0] ?? undef; return undef; } };
       this.via.push(`the ${name} fixture`);
+      const inBody = this.inBody;
+      this.inBody = false;
       this.call({ ...found, name: '' }, [{ k: 'fixtures', get: other => this.fixture(other, layers, other === name ? at - 1 : layers.length - 1, cache) }, use], null);
+      this.inBody = inBody;
       this.via.pop();
       value = given ?? this.gap(name, null);
     } else if (found) value = found;
@@ -230,6 +271,17 @@ export class Follower {
     return value;
   }
 
+  private fetched(args: Value[], node: Node, scope?: Scope): Value {
+    if (args[0]) this.open('call', this.verb(args[1], 'GET'), args[0], null, node, scope?.file ?? this.at);
+    return { ...this.gap('a response', node) as Extract<Value, { k: 'unknown' }>, web: true };
+  }
+  /** The method in some options. Without one, it's the usual. */
+  private verb(options: Value | undefined, usual: string): string | null {
+    if (!options || this.isEmpty(options)) return usual;
+    const set = options.k === 'obj' ? options.props.get('method') : undefined;
+    return set ? known(set)?.toUpperCase() ?? null : options.k === 'obj' && !options.loose ? usual : null;
+  }
+
   private open(kind: Address['kind'], method: string | null, target: Value, base: Str | null | undefined, node: Node, file: string) {
     if (target.k === 'regex' || this.isEmpty(target)) return;
     const own = this.uses.map(u => (u.k === 'obj' ? u.props.get('baseURL') : undefined)).find(v => v && !this.isEmpty(v));
@@ -239,20 +291,26 @@ export class Follower {
     if (this.opened.length < 100 && !this.opened.some(o => o.text === found.text && o.line === found.line && o.file === found.file)) this.opened.push(found);
   }
 
-  private onTest(t: Extract<Value, { k: 'test' }>, name: string, args: Value[], node: Node, scope: Scope): Value {
-    const fn = args.findLast(a => a.k === 'fn'), title = args[0] ? this.shown(args[0]) : '';
+  /** `kind` is the last part of something like test.describe.skip. */
+  private onTest(t: Extract<Value, { k: 'test' }>, name: string, args: Value[], node: Node, scope: Scope, kind = name): Value {
+    const fn = args.findLast(a => a.k === 'fn'), title = args[0] ? this.shown(args[0]) : '', titled = args[0]?.k === 'str' || args[0]?.k === 'unknown';
+    const mark = (sure: boolean, reason: string | null): Mark[] => (kind === 'skip' || kind === 'fixme' || kind === 'only' || kind === 'fail' ? [{ how: kind, sure, reason, file: this.short(scope.file), line: node.loc.start.line }] : []);
     switch (name) {
       case '': case 'only': case 'skip': case 'fixme': case 'fail': case 'slow':
-        if (fn?.k === 'fn' && this.suite && args[0]?.k === 'str') {
+        if (fn?.k === 'fn' && this.suite && titled && fn !== args[0]) {
           const path: string[] = [];
           for (let s: Suite | null = this.suite; s; s = s.parent) if (s.title) path.unshift(s.title);
-          if (this.tests.length < 5000) this.tests.push({ title, path, file: scope.file, line: node.loc.start.line, suite: this.suite, fn, layers: t.layers });
+          if (this.tests.length < 5000) this.tests.push({ title, path, file: scope.file, line: node.loc.start.line, suite: this.suite, fn, layers: t.layers, marks: mark(true, null) });
+        } else if (name && name !== 'only' && name !== 'slow') {
+          // Inside a test or a group, with or without a condition.
+          const when = args[0] ? (args[0].k === 'fn' ? null : this.truth(args[0])) : true;
+          if (when !== false) (this.suite?.marks ?? this.reach.marks).push(...mark(when === true && !this.maybe, args[1]?.k === 'str' ? this.shown(args[1]) : null));
         }
         return undef;
       case 'describe':
         if (fn && this.suite) {
           const outer: Suite = this.suite;
-          this.suite = { parent: outer, title: args[0]?.k === 'str' ? title : '', hooks: [], uses: [] };
+          this.suite = { parent: outer, title: titled ? title : '', hooks: [], uses: [], marks: mark(true, null) };
           this.call(fn, [], node);
           this.suite = outer;
         }
@@ -278,6 +336,9 @@ export class Follower {
           defineConfig: native(args => args.slice(1).reduce((a, b) => this.merge(a, b), args[0] ?? undef)),
           mergeTests: native(args => ({ k: 'test', layers: args.flatMap(a => (a.k === 'test' ? a.layers : [])) })),
         });
+      // They all make calls the same way, near enough.
+      case 'axios': case 'got': case 'ky': case 'supertest': return object({ default: { k: 'request', base: null }, axios: { k: 'request', base: null }, got: { k: 'request', base: null } });
+      case 'node-fetch': case 'cross-fetch': case 'undici': { const f = native((args, node) => this.fetched(args, node)); return object({ default: f, fetch: f }); }
       case 'path': { const p = object({ join: paths(join), resolve: paths((...a) => resolve(this.o.folder, ...a)), dirname: paths(dirname), basename: paths(basename), sep: this.str(sep) }); p.props.set('default', p); return p; }
       case 'fs': case 'fs/promises': case 'fs-extra': { const f = object({ readFileSync: read, readFile: read, readJsonSync: native((args, node) => { const p = this.path(args[0]); return p ? this.data(p) : this.gap('a file', node); }), existsSync: native(args => { const p = this.path(args[0]); return p ? { k: 'lit', v: existsSync(p), at: null } : this.gap('a file', null); }) }); f.props.set('default', f); f.props.set('promises', f); return f; }
       case 'url': return object({ fileURLToPath: native((args, node) => { const u = args[0] && known(args[0]); try { return u ? this.str(fileURLToPath(u)) : this.gap('a path', node); } catch { return this.gap('a path', node); } }), URL: this.global('URL')! });
@@ -372,6 +433,7 @@ export class Follower {
     const text = name && known(name);
     const got = text ? this.import(text, from) : null;
     if (got?.k === 'module' && got.module.cjs.props.has('exports') && !got.module.exports.size) return got.module.cjs.props.get('exports')!;
+    if (!got && text && /^[@\w]/.test(text) && !OTHER_RUNNERS.test(text)) return { k: 'obj', loose: true, props: new Map<string, Value>([['test', { k: 'test', layers: [] }]]) };
     return got ?? this.gap(text ?? 'a file', node);
   }
 
@@ -380,16 +442,8 @@ export class Follower {
     if (!file) return null;
     const known = this.modules.get(file);
     if (known) return known;
-    const at = statSync(file).mtimeMs;
-    let source = parsed.get(file);
-    if (!source || source.at !== at) {
-      const text = readFileSync(file, 'utf8');
-      let ast: Node = null;
-      try { ast = parse(text, { sourceType: 'unambiguous', plugins, errorRecovery: true, allowReturnOutsideFunction: true }).program; } catch { this.notes.add(`${this.short(file)} couldn’t be read as code.`); }
-      source = { at, ast, text };
-      if (parsed.size > 3000) parsed.clear();
-      parsed.set(file, source);
-    }
+    const source = readCode(file);
+    if (!source.ast) this.notes.add(`${this.short(file)} couldn’t be read as code.`);
     const scope = new Scope(null, file), exports: Obj = { k: 'obj', props: new Map(), loose: false };
     const module: Module = { file, scope, exports: new Map(), stars: [], cjs: { k: 'obj', props: new Map([['exports', exports as Value]]), loose: false } };
     this.modules.set(file, module);
@@ -452,7 +506,8 @@ export class Follower {
   private either(a: Value, b: Value, node: Node, scope: Scope): Value { const x = known(a); return x !== null && x === known(b) ? a : a === b ? a : this.gap('', node, scope); }
 
   private prop(v: Value, name: string, node: Node, scope?: Scope): Value {
-    const lost = () => this.gap(name, node, scope);
+    const web = v.k === 'page' || v.k === 'request' || v.k === 'browser' || (v.k === 'unknown' && v.web);
+    const lost = (): Value => { const g = this.gap(name, node, scope); return web && g.k === 'unknown' ? { ...g, web: true } : g; };
     switch (v.k) {
       case 'obj': { const p = v.props.get(name); return p ? (p.k === 'fn' && p.getter ? this.call({ ...p, getter: false, self: v }, [], node) : p.k === 'fn' && !p.self && p.node.type !== 'ArrowFunctionExpression' ? { ...p, self: v } : p) : v.loose ? lost() : undef; }
       case 'inst': {
@@ -502,10 +557,12 @@ export class Follower {
 
   /* Calls -------------------------------------------------------------------- */
 
+  private mark(node: Node) { this.reach.all.add(node); if (this.inBody) this.reach.body.add(node); }
   private call(fn: Value, args: Value[], node: Node): Value {
     if (fn.k === 'native') return fn.call(args, node);
     if (fn.k !== 'fn') return this.gap('a result', node);
     if (++this.depth > DEEPEST) { this.depth--; return this.gap(fn.name, node); }
+    this.mark(fn.node);
     const scope = new Scope(fn.scope, fn.scope.file);
     if (fn.self) scope.self = fn.self;
     const named = fn.name && fn.node.type !== 'ArrowFunctionExpression' || fn.name;
@@ -528,6 +585,7 @@ export class Follower {
 
   private construct(cls: Class, args: Value[], inst: Inst, node: Node) {
     if (++this.depth > DEEPEST) { this.depth--; return; }
+    this.mark(cls.node);
     const fields = () => {
       const scope = new Scope(cls.scope, cls.scope.file);
       scope.self = inst; scope.home = cls;
@@ -547,6 +605,7 @@ export class Follower {
 
   private evalCall(node: Node, scope: Scope): Value {
     const callee = strip(node.callee);
+    this.at = scope.file;
     const args = () => this.list(node.arguments, scope);
     if (callee.type === 'Import') return this.require(args()[0], scope.file, node);
     if (callee.type === 'Super') { const s = scope.find('super()'); return s?.v ? this.call(s.v, args(), node) : undef; }
@@ -558,18 +617,25 @@ export class Follower {
       }
       // test.describe.serial and the like.
       const inner = strip(callee.object);
-      if (inner.type === 'MemberExpression' && name !== null) { const t = this.eval(inner.object, scope); if (t.k === 'test') { const middle = this.key(inner, scope) ?? ''; return name === 'configure' ? undef : this.onTest(t, middle, args(), node, scope); } }
+      if (inner.type === 'MemberExpression' && name !== null) { const t = this.eval(inner.object, scope); if (t.k === 'test') { const middle = this.key(inner, scope) ?? ''; return name === 'configure' ? undef : this.onTest(t, middle, args(), node, scope, name); } }
       const on = this.eval(callee.object, scope);
       if (this.isEmpty(on) && (node.optional || callee.optional)) return undef;
       return this.callOn(on, name, args(), node, scope);
     }
     if (callee.type === 'Identifier' && !scope.find(callee.name)) {
       if (callee.name === 'require') return this.require(args()[0], scope.file, node);
-      if (callee.name === 'fetch') { const [to] = args(); if (to) this.open('call', null, to, null, node, scope.file); return this.gap('', node, scope); }
+      if (callee.name === 'fetch') return this.fetched(args(), node, scope);
     }
     const fn = this.eval(callee, scope), given = args();
     if (fn.k === 'test') return this.onTest(fn, '', given, node, scope);
     if (fn.k === 'fn' || fn.k === 'native') return this.call(fn, given, node);
+    if (fn.k === 'request' && given[0]) {
+      // axios(address, options) or axios({ url, method }).
+      const own = given[0].k === 'obj' ? given[0] : null, to = own ? own.props.get('url') : given[0];
+      if (to) this.open('call', this.verb(own ?? given[1], 'GET'), to, fn.base, node, scope.file);
+      return this.web(node, scope);
+    }
+    if (callee.type === 'Identifier' && scope.find(callee.name) && !(fn.k === 'unknown' && fn.web)) this.reach.lost.push(callee.name);
     this.callbacks(node, given);
     return this.gap('', node, scope);
   }
@@ -578,8 +644,10 @@ export class Follower {
     node.arguments.forEach((a: Node, i: number) => { if (/^(?:Arrow)?Function/.test(a.type) && args.length === node.arguments.length) { this.maybe++; this.call(args[i], [], node); this.maybe--; } });
   }
 
+  private web(node: Node, scope: Scope): Value { return { ...this.gap('', node, scope) as Extract<Value, { k: 'unknown' }>, web: true }; }
   private callOn(on: Value, name: string | null, args: Value[], node: Node, scope: Scope): Value {
-    const lost = () => this.gap(name ?? '', node, scope);
+    const web = on.k === 'page' || on.k === 'request' || on.k === 'browser' || (on.k === 'unknown' && !!on.web);
+    const lost = () => (web ? this.web(node, scope) : this.gap(name ?? '', node, scope));
     if (name === null) return lost();
     if (on.k === 'test') return this.onTest(on, name, args, node, scope);
     if (name === 'then' && on.k !== 'inst' && args[0]?.k === 'fn') return this.call(args[0], [on], node);
@@ -589,7 +657,9 @@ export class Follower {
     if (own?.k === 'test') return this.onTest(own, '', args, node, scope);
     const base = on.k === 'page' || on.k === 'request' || on.k === 'browser' ? on.base : undefined;
     if (name === 'goto' && args[0]) { this.open('page', null, args[0], base, node, scope.file); return lost(); }
-    if (on.k === 'request' && /^(?:get|post|put|patch|delete|head|fetch)$/.test(name) && args[0]) { this.open('call', name === 'fetch' ? null : name.toUpperCase(), args[0], base, node, scope.file); return lost(); }
+    if (on.k === 'request' && /^(?:get|post|put|patch|delete|head|fetch)$/.test(name) && args[0]) { this.open('call', name === 'fetch' ? this.verb(args[1], 'GET') : name.toUpperCase(), args[0], base, node, scope.file); return lost(); }
+    if (on.k === 'request' && name === 'request' && args[0]?.k === 'obj') { const to = args[0].props.get('url'); if (to) this.open('call', this.verb(args[0], 'GET'), to, base, node, scope.file); return lost(); }
+    if (on.k === 'request' && (name === 'create' || name === 'extend')) { const o = args[0]?.k === 'obj' ? args[0].props : null, set = o?.get('baseURL') ?? o?.get('prefixUrl'); return { k: 'request', base: set && !this.isEmpty(set) ? { k: 'str', parts: this.text(set) } : base }; }
     if (on.k === 'browser' || on.k === 'page') {
       const set = args[0]?.k === 'obj' ? args[0].props.get('baseURL') : undefined, next = set && !this.isEmpty(set) ? { k: 'str' as const, parts: this.text(set) } : base;
       if (name === 'newContext') return node.callee && this.isRequest(node, scope) ? { k: 'request', base: next } : { k: 'page', base: next };
@@ -599,8 +669,15 @@ export class Follower {
     }
     const more = this.method2(on, name, args, node, scope);
     if (more) return more;
+    if (!web && (on.k === 'inst' || on.k === 'class' || on.k === 'module' || (on.k === 'unknown' && this.isOwn(node, scope)))) this.reach.lost.push(name);
     this.callbacks(node, args);
     return lost();
+  }
+  /** Whether a call starts from something in this code, and not from JavaScript itself. */
+  private isOwn(node: Node, scope: Scope): boolean {
+    let at = strip(node.callee);
+    while (at.object || at.callee) at = strip(at.object ?? at.callee);
+    return at.type === 'ThisExpression' || (at.type === 'Identifier' && at.name !== 'expect' && !!scope.find(at.name));
   }
   /** Tells request.newContext() from browser.newContext(). */
   private isRequest(node: Node, scope: Scope) { return /request/i.test(this.code(strip(node.callee).object, scope)); }
@@ -851,7 +928,8 @@ export class Follower {
           const name = s.type === 'ImportSpecifier' ? keyOf(s.imported) : s.type === 'ImportDefaultSpecifier' ? 'default' : null;
           scope.vars.set(s.local.name, { get: () => {
             const m = from();
-            if (!m) return this.gap(s.local.name, s, scope);
+            // Teams often share their own version of Playwright's test in a package.
+            if (!m) return (name === 'test' || name === 'it') && !OTHER_RUNNERS.test(n.source.value) ? { k: 'test', layers: [] } : this.gap(s.local.name, s, scope);
             if (name === null) return m;
             const v = this.prop(m, name, s, scope);
             return name === 'default' && m.k === 'obj' && !m.props.has('default') ? m : v;

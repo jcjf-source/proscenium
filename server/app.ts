@@ -23,6 +23,7 @@ import { RepoError } from './repo.ts';
 import { RerunError, Reruns } from './reruns.ts';
 import { Rules, RulesError } from './rules.ts';
 import { SettingsError, TrustError, type Settings } from './settings.ts';
+import { Suite } from './suite.ts';
 import { Updater, UpdateError } from './updates.ts';
 import type { CronRange, TestSource } from '../shared/types.ts';
 
@@ -43,6 +44,7 @@ export function createApp(store: Store, config: Config, deps: Deps & { updater?:
   const reruns = deps.reruns ?? new Reruns(store, config.rerun);
   reruns.builds = url => connections.howItRan(url);
   const addresses = new Addresses(reruns);
+  const suite = new Suite(reruns, store, docs);
   const app = new Hono();
   const staging = join(config.dataDir, 'staging');
   const uploads = new Map<string, StagedFile[]>();
@@ -120,6 +122,7 @@ export function createApp(store: Store, config: Config, deps: Deps & { updater?:
     const found = await addresses.forTest(Number(c.req.param('id')), c.req.query('environment') || null, c.req.query('fresh') === '1');
     return found ? c.json(found) : c.json({ error: 'This test doesn’t exist any more.' }, 404);
   });
+  app.get('/api/suite', async c => c.json(await suite.view(c.req.query('fresh') === '1')));
   app.get('/api/addresses', async c => c.json(await addresses.book(c.req.query('fresh') === '1')));
   app.put('/api/reruns/environments', async c => { const { names, seen } = await c.req.json<{ names?: unknown; seen?: unknown }>(); reruns.allow(names, seen); return c.json({ ok: true }); });
   app.post('/api/tests/:id/rerun', async c => {

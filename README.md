@@ -89,6 +89,16 @@ RERUN_1_SET_BASE_URL=https://test.example.com
 - Values whose names contain words such as `PASSWORD`, `TOKEN` or `KEY`, here or in the environment's own `.env` file, are hidden in the saved results, but a trace can still show what was typed.
 - Reruns have their own trace and evidence. They don't count towards your run history, and the last 5 are kept.
 
+## Checking your test suite
+
+The **Test suite** page reads your copy of the tests and shows what's in it, what's worth a look, and which documented API endpoints your tests call. It needs `RERUN_FOLDER`, or `TEST_REPO` set to a folder. Nothing is run, and it's read again when the code changes.
+
+- **Worth a look** covers tests that check nothing, checks missing `await`, `test.only`, skipped tests, fixed waits, fragile selectors, tests with the same steps, and helpers nothing uses. Each shows the file and line, and the tests that reach it.
+- **Compared with your runs**, it also shows flaky tests with likely causes in their code, and tests missing from your 50 most recent imported runs.
+- **API coverage** needs an API document. Calls in your tests' code are matched to its endpoints, ignoring differences between environments, such as `api.uat.example.com` and `api.sit.example.com`. Calls your app's own pages make are only seen in recorded traces.
+- A call shows that a test uses an endpoint, not how well it's tested. This isn't code coverage, which has to be measured while the app runs.
+- These are pointers, not rules. Code that's built very indirectly may be missed, and the page says when it couldn't follow something.
+
 ## Where your tests go
 
 A failing test's page lists the addresses that test uses, and the **Environments** page (open it from Connections) lists them for every environment. Open an address to see how it's put together, with the file and line each piece comes from. This needs your own copy of the tests with `npm install` done, the same as reruns.
