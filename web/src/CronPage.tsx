@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import type { CronCell, CronDashboard, CronJob, CronRange, CronStatus, CronView } from '../../shared/types.ts';
+import type { CronCell, CronDashboard, CronJob, CronRange, CronStatus, CronView, TagChoice } from '../../shared/types.ts';
 import { ago, api, plural, useApi, when } from './api.ts';
 import { Problem } from './bits.tsx';
 import { CronEditor } from './CronEditor.tsx';
+import { TagPickers } from './TagPicker.tsx';
 
 export const cronWords: Record<CronStatus, string> = { ok: 'OK', failed: 'Failing', late: 'Check this', running: 'Running', suspended: 'Suspended', unknown: 'No data' };
 const cellWords: Record<CronCell, string> = { ok: 'Succeeded', failed: 'Failed', mixed: 'Some failed', unknown: 'Ran, result unclear', none: 'No runs' };
@@ -25,9 +26,9 @@ function Strip({ job, from, to }: { job: CronJob; from: number; to: number }) {
   return <div className="strip" role="img" aria-label={bad ? `Failures in ${bad} of ${job.history.length} periods` : 'No failures seen'}>{job.history.map((c, i) => <i key={i} className={c} title={`${when(from + i * slot)}: ${cellWords[c]}`} />)}</div>;
 }
 
-function Board({ dashboard, onEdit }: { dashboard: CronDashboard; onEdit: () => void }) {
+function Board({ dashboard, onEdit, onTags }: { dashboard: CronDashboard; onEdit: () => void; onTags: (t: TagChoice) => void }) {
   const [range, setRange] = useState<CronRange>('24h');
-  const { data, error, reload } = useApi<CronView>(`/api/cron/${dashboard.id}/view?range=${range}`);
+  const { data, error, reload } = useApi<CronView>(`/api/cron/${dashboard.id}/view?range=${range}&${new URLSearchParams([['env', dashboard.env ?? ''], ...dashboard.services.map(s => ['service', s])])}`);
   useEffect(() => {
     const timer = setInterval(() => { if (!document.hidden) reload(); }, 60_000);
     return () => clearInterval(timer);
@@ -42,6 +43,7 @@ function Board({ dashboard, onEdit }: { dashboard: CronDashboard; onEdit: () => 
         <div><h1>{title}</h1><p>{data ? <>{bad > 0 && odd > 0 && `${odd} more to check. `}Updated {new Date(data.to).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}, and every minute while this is open.</> : !error && 'Asking Datadog…'}</p></div>
         <div><div className="switch" role="group" aria-label="Period">{(['24h', '7d'] as const).map(r => <button key={r} aria-pressed={range === r} onClick={() => setRange(r)}>{r === '24h' ? '24 hours' : '7 days'}</button>)}</div><button className="button quiet" onClick={onEdit}>Edit</button></div>
       </header>
+      <TagPickers value={dashboard} onChange={onTags} />
       {error && <Problem message={error} retry={reload} />}
       {data?.problems.map(p => <p key={p} className="note">{p}</p>)}
       {data && jobs.length > 0 && <table className="jobs">
@@ -59,28 +61,36 @@ function Board({ dashboard, onEdit }: { dashboard: CronDashboard; onEdit: () => 
 }
 
 export function CronPage({ id }: { id?: string }) {
-  const { data, error, reload } = useApi<{ ready: boolean; dashboards: CronDashboard[] }>('/api/cron');
+  const { data, error, reload } = useApi<{ ready: boolean; dashboards: CronDashboard[]; usual: TagChoice }>('/api/cron');
   const [editing, setEditing] = useState<CronDashboard | 'new' | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [chosen, setChosen] = useState<Record<string, TagChoice>>({});
   if (error) return <main className="page"><Problem message={error} retry={reload} /></main>;
   if (!data) return <main className="page" aria-busy="true" />;
   const showAll = async () => {
     setProblem(null);
     try { const d = await api<CronDashboard>('/api/cron', { method: 'POST', body: JSON.stringify({ name: 'All cron jobs', sources: [{ type: 'kubernetes', filter: '' }] }) }); reload(); location.hash = `#/cron/${d.id}`; } catch (e) { setProblem((e as Error).message); }
   };
-  const current = data.dashboards.find(d => d.id === id) ?? data.dashboards[0];
+  // Used straight away, and kept with the dashboard for next time.
+  const choose = async (d: CronDashboard, tags: TagChoice) => {
+    setProblem(null); setChosen(c => ({ ...c, [d.id]: tags }));
+    try { await api(`/api/cron/${d.id}`, { method: 'PUT', body: JSON.stringify({ ...d, ...tags }) }); } catch (e) { setProblem((e as Error).message); }
+  };
+  const found = data.dashboards.find(d => d.id === id) ?? data.dashboards[0];
+  const current = found && { ...found, ...chosen[found.id] };
   return (
     <main className="page">
       {data.dashboards.length > 0 && <nav className="cron-bar" aria-label="Cron dashboards">{data.dashboards.map(d => <a key={d.id} href={`#/cron/${d.id}`} aria-current={d.id === current?.id ? 'page' : undefined}>{d.name}</a>)}<button className="button quiet push" onClick={() => setEditing('new')}>New dashboard</button></nav>}
       {!data.ready && <p className="note">Datadog isn’t set up yet. Add your site and keys in <a href="#/settings">Settings</a>.</p>}
-      {current ? data.ready && <Board key={`${current.id}${JSON.stringify(current.sources)}`} dashboard={current} onEdit={() => setEditing(current)} /> : <div className="blank">
+      {current && problem && <p className="error" role="alert">{problem}</p>}
+      {current ? data.ready && <Board key={`${current.id}${JSON.stringify(current.sources)}`} dashboard={current} onEdit={() => setEditing(current)} onTags={t => void choose(current, t)} /> : <div className="blank">
         <header className="page-head" style={{ margin: 0 }}><h1>Cron jobs</h1><p>See which scheduled jobs are failing, late or have stopped running, using data already in Datadog. Nothing in Datadog is changed.</p></header>
         <div className="actions"><button className="button large" onClick={() => void showAll()}>Show all my cron jobs</button><button className="button quiet large" onClick={() => setEditing('new')}>Choose what to show</button></div>
         {problem && <p className="error" role="alert">{problem}</p>}
       </div>}
       {current && !data.ready && <button className="button quiet" onClick={() => setEditing(current)}>Edit {current.name}</button>}
-      {editing && <CronEditor key={editing === 'new' ? 'new' : editing.id} dashboard={editing === 'new' ? null : editing} onClose={() => setEditing(null)}
-        onSaved={d => { setEditing(null); reload(); location.hash = `#/cron/${d.id}`; }} onDeleted={() => { setEditing(null); reload(); location.hash = '#/cron'; }} />}
+      {editing && <CronEditor key={editing === 'new' ? 'new' : editing.id} dashboard={editing === 'new' ? null : editing} usual={data.usual} ready={data.ready} onClose={() => setEditing(null)}
+        onSaved={d => { setEditing(null); setChosen(({ [d.id]: _, ...rest }) => rest); reload(); location.hash = `#/cron/${d.id}`; }} onDeleted={() => { setEditing(null); reload(); location.hash = '#/cron'; }} />}
     </main>
   );
 }

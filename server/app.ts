@@ -10,6 +10,7 @@ import { byteLimit, ImportError } from './archive.ts';
 import { Connections, type Deps } from './connections.ts';
 import { checkLogin, describeLogin } from './apis.ts';
 import { ApiDocError } from './apidocs.ts';
+import { readTags } from './datadog.ts';
 import { areas, failing, flaky, loadTiles, resetTiles, saveTiles } from './dashboard.ts';
 import { Docs } from './docs.ts';
 import { runDoctor } from './doctor.ts';
@@ -173,6 +174,11 @@ export function createApp(store: Store, config: Config, deps: Deps & { updater?:
     connections.markSeen(c.req.param('id'), until as number);
     return c.json({ ok: true });
   });
+  app.put('/api/pipelines/pass-mark', async c => {
+    const { percent, pipeline } = await c.req.json<{ percent?: unknown; pipeline?: unknown }>();
+    connections.setPassMark(percent, typeof pipeline === 'string' ? pipeline : undefined);
+    return c.json(connections.overview());
+  });
   app.put('/api/pipelines/:id', async c => {
     const { name } = await c.req.json<{ name?: unknown }>();
     if (typeof name !== 'string') return c.json({ error: 'Not a name.' }, 400);
@@ -212,7 +218,11 @@ export function createApp(store: Store, config: Config, deps: Deps & { updater?:
     return c.json(updater.status());
   });
 
-  app.get('/api/cron', c => c.json({ ready: connections.datadog.ready, dashboards: connections.dashboards() }));
+  app.get('/api/cron', c => c.json({ ready: connections.datadog.ready, dashboards: connections.dashboards(), usual: { env: config.datadog.env, services: config.datadog.services } }));
+  app.get('/api/datadog/tags', async c => {
+    if (!connections.datadog.ready) return c.json({ error: 'Datadog isn’t set up yet.' }, 422);
+    return c.json(await connections.datadog.tags());
+  });
   app.post('/api/cron', async c => c.json(connections.saveDashboard(await c.req.json())));
   app.post('/api/cron/preview', async c => {
     if (!connections.datadog.ready) return c.json({ error: 'Datadog isn’t set up yet.' }, 422);
@@ -225,7 +235,7 @@ export function createApp(store: Store, config: Config, deps: Deps & { updater?:
     if (!dashboard) return c.json({ error: 'This dashboard doesn’t exist any more.' }, 404);
     if (!connections.datadog.ready) return c.json({ error: 'Datadog isn’t set up. Add your site and keys in Settings.' }, 422);
     const range: CronRange = c.req.query('range') === '7d' ? '7d' : '24h';
-    return c.json(await connections.datadog.view(dashboard, range, c.req.query('fresh') === '1'));
+    return c.json(await connections.datadog.view(c.req.query('env') === undefined ? dashboard : { ...dashboard, ...readTags({ env: c.req.query('env'), services: c.req.queries('service') }) }, range, c.req.query('fresh') === '1'));
   });
 
   app.post('/api/imports', async c => {
@@ -241,7 +251,7 @@ export function createApp(store: Store, config: Config, deps: Deps & { updater?:
     if (!files || !body) return c.json({ error: 'This import has expired. Start again.' }, 404);
     const name = (c.req.query('name') ?? 'report').split(/[\\/]/).pop()!.slice(0, 200);
     const path = join(staging, id, randomUUID());
-    const limit = byteLimit(config.maxUploadBytes, `${name} is over the ${Math.round(config.maxUploadBytes / 1024 ** 2)} MB limit. Raise PROSCENIUM_MAX_UPLOAD_MB in .env to import it.`);
+    const limit = byteLimit(config.maxUploadBytes, `${name} is over the ${Math.round(config.maxUploadBytes / 1024 ** 2)} MB limit. Raise the limit in Settings to import it.`);
     await pipeline(Readable.fromWeb(body as import('node:stream/web').ReadableStream), limit, createWriteStream(path));
     files.push({ path, name });
     return c.json({ ok: true });

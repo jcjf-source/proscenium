@@ -115,7 +115,11 @@ Imports queue up and carry on whichever page you're on, but stop if you close Pr
 
 Proscenium looks for new builds when it starts, and every five minutes while it's open. The count beside **Pipelines** is builds with test reports that have finished since you last opened that pipeline's page, or chose **Mark as seen**. Builds from before you added a pipeline aren't counted. Nothing is downloaded until you choose **Import**. Builds whose artifact names don't look like test reports, such as `drop`, aren't counted.
 
-Sign in with `az login`, or set `ADO_PAT`. Nothing in Azure DevOps is changed.
+A pipeline is **failing** when fewer than a set percentage of its tests pass. It starts at 100%, so one failed test is enough. Change it at the top of the **Pipelines** page, or on a pipeline's own page to give that one its own. Tests that passed on a retry count as passes, and skipped tests aren't counted. A build that broke without any test failing is always failing.
+
+For builds you haven't imported, the percentage comes from the results the pipeline publishes to Azure DevOps, if it does. Otherwise the pipeline says it needs importing before Proscenium can tell.
+
+Sign in with `az login`, or set `ADO_PAT`. A token needs Test Management (read) for those percentages. Nothing in Azure DevOps is changed.
 
 ## Test repository
 
@@ -132,6 +136,8 @@ A dashboard on the **Cron jobs** page can mix three things:
 | Kubernetes cron jobs | Every job matching some tags. Needs Datadog's Kubernetes State Metrics |
 | Datadog monitors | The state of monitors you already have |
 | A job from logs | Runs of any other job, found with a log search |
+
+Choose an environment and services at the top of a dashboard to show only jobs with those `env` and `service` tags. Each dashboard remembers its own. The lists come from the last day of your logs and traces, and from cron job metrics, using whichever of those your application key can read. You can type one that isn't listed. Kubernetes jobs only have these tags if they're labelled with `tags.datadoghq.com/env` and `tags.datadoghq.com/service`, or the Datadog agent adds them. Monitors need the tags on the monitor itself.
 
 Kubernetes results are worked out from how long ago each job last started and last succeeded. For jobs that run more often than Datadog's data points, single failures can be missed. Nothing in Datadog is changed.
 

@@ -55,11 +55,12 @@ export function DashboardPage({ pipelines, downloads, arrived }: { pipelines: Pi
   const tiles = draft ?? layout.tiles;
   const editing = draft !== null;
   const bad = list.filter(p => standing(p).bad).length;
+  const unsure = list.filter(p => standing(p).unsure).length;
   const waiting = list.some(p => !p.checked && !p.lastRun);
   const unread = list.filter(p => p.error || p.problem).length;
-  const title = editing ? 'Edit dashboard' : !list.length ? 'Dashboard' : bad ? `${bad} of ${plural(list.length, 'pipeline')} failing` : waiting ? 'Checking your pipelines…' : unread ? `${plural(unread, 'pipeline')} couldn’t be checked` : list.length === 1 ? `${list[0].name} is passing` : 'No pipelines failing';
+  const title = editing ? 'Edit dashboard' : !list.length ? 'Dashboard' : bad ? `${bad} of ${plural(list.length, 'pipeline')} failing` : waiting ? 'Checking your pipelines…' : unread ? `${plural(unread, 'pipeline')} couldn’t be checked` : unsure ? `${plural(unsure, 'pipeline')} to look at` : list.length === 1 ? `${list[0].name} is passing` : 'No pipelines failing';
   const stamp = `${arrived} ${list.map(p => p.lastRun?.id).join()}`;
-  const { checking, checkedAt, newCount } = pipelines.data!;
+  const { checking, checkedAt, newCount, passMark } = pipelines.data!;
 
   const change = (id: string, next: Partial<Tile>) => setDraft(d => d!.map(t => (t.id === id ? { ...t, ...next } : t)));
   const move = (id: string, by: number) => {
@@ -87,7 +88,7 @@ export function DashboardPage({ pipelines, downloads, arrived }: { pipelines: Pi
   return (
     <main className={`page dashboard ${editing ? 'editing' : ''}`}>
       <header className="page-head split">
-        <div><h1>{title}</h1><p>{editing ? 'Drag tiles to move them, or use the arrows. Nothing changes until you save.' : list.length > 0 && <>{checking ? 'Checking Azure DevOps…' : checkedAt ? `Checked ${ago(checkedAt)}.` : ''} {newCount > 0 && <a href="#/pipelines">{plural(newCount, 'new build')} with test reports</a>}</>}</p></div>
+        <div><h1>{title}</h1><p>{editing ? 'Drag tiles to move them, or use the arrows. Nothing changes until you save.' : list.length > 0 && <>{checking ? 'Checking Azure DevOps…' : checkedAt ? `Checked ${ago(checkedAt)}.` : ''} {newCount > 0 && <a href="#/pipelines">{plural(newCount, 'new build')} with test reports</a>}{unsure > 0 && ` ${plural(unsure, 'failed build')} ${unsure === 1 ? 'needs' : 'need'} importing to see how many tests passed.`} Failing {list.some(p => p.ownMark) && 'usually '}means {passMark === 100 ? 'any test failed' : `under ${passMark}% of tests passed`}. <a href="#/pipelines">Change</a></>}</p></div>
         <div>{editing ? <>{layout.saved && <button className="link" onClick={() => { if (confirm('Go back to the dashboard Proscenium started with? Your tiles will be lost.')) void act({ method: 'DELETE' }); }}>Start again</button>}<button className="button quiet" onClick={() => { setDraft(null); setProblem(null); }}>Cancel</button><button className="button" onClick={() => void act({ method: 'PUT', body: JSON.stringify({ tiles }) })}>Save</button></>
           : <><ImportLatest pipelines={list} downloads={downloads} /><button className="button quiet" onClick={() => setDraft(layout.tiles)}>Edit dashboard</button></>}</div>
       </header>

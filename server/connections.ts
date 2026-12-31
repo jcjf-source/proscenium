@@ -3,7 +3,7 @@ import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { AdoClient, AdoError, aFewAtATime, type Az, type Fetcher, type RecentBuild } from './ado.ts';
 import { ImportError, NoReportError } from './archive.ts';
-import { Datadog, readDashboard } from './datadog.ts';
+import { Datadog, readDashboard, readTags } from './datadog.ts';
 import type { Config } from './env.ts';
 import type { BuildRun } from './environments.ts';
 import type { Store } from './ingest.ts';
@@ -31,6 +31,8 @@ const MOST_LINKS = 50;
 const targetOf = ({ base, project, target }: AdoLink) => `${base}/${project}/${target.kind}/${'id' in target ? target.id : 'name' in target ? target.name : ''}`.toLowerCase();
 
 /** Everything the app reads from outside this machine. */
+const isMark = (n: unknown): n is number => typeof n === 'number' && n >= 1 && n <= 100;
+
 export class Connections {
   readonly ado: AdoClient;
   readonly datadog: Datadog;
@@ -136,12 +138,28 @@ export class Connections {
     else this.store.db.prepare('DELETE FROM pipeline_names WHERE link = ?').run(id);
   }
 
+  /** The percentage of tests that has to pass, usually and for pipelines with their own. */
+  passMarks(): { usual: number; own: Record<string, number> } {
+    const saved = this.store.db.prepare("SELECT value FROM settings WHERE key = 'pass_marks'").get();
+    try { const { usual, own } = JSON.parse(String(saved!.value)); return { usual: isMark(usual) ? usual : 100, own: Object.fromEntries(Object.entries(own ?? {}).filter((e): e is [string, number] => isMark(e[1]))) }; } catch { return { usual: 100, own: {} }; }
+  }
+  /** Sets the usual mark, or one pipeline's. Null gives a pipeline the usual one again. */
+  setPassMark(percent: unknown, id?: string) {
+    if (!isMark(percent) && !(percent === null && id)) throw new AdoError('Use a percentage from 1 to 100.');
+    const { usual, own } = this.passMarks();
+    if (id && percent !== null && !this.links().some(l => l.id === id)) throw new AdoError('This pipeline has been removed.');
+    const { [id ?? '']: _, ...rest } = own;
+    const next = id ? { usual, own: percent === null ? rest : { ...rest, [id]: percent } } : { usual: percent, own };
+    this.store.db.prepare("INSERT INTO settings (key, value) VALUES ('pass_marks', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(next));
+  }
+
   removeLink(id: string) {
     const found = this.links().find(l => l.id === id);
     if (found?.origin === 'env') throw new AdoError('This link was added in Settings, so remove it there.');
     if (!found) return;
     this.store.db.prepare('DELETE FROM ado_links WHERE url = ?').run(found.url);
     for (const table of ['ado_seen', 'pipeline_names', 'run_links']) this.store.db.prepare(`DELETE FROM ${table} WHERE link = ?`).run(id);
+    this.setPassMark(null, id);
     this.found.delete(id);
     this.problems.delete(id);
   }
@@ -182,6 +200,7 @@ export class Connections {
     const imported = db.prepare('SELECT id FROM runs WHERE external_id = ?');
     const last = db.prepare('SELECT r.id, r.name, r.started_at FROM runs r JOIN run_links l ON l.run_id = r.id WHERE l.link = ? ORDER BY r.started_at DESC, r.imported_at DESC LIMIT 1');
     const fresh = new Set<string>();
+    const marks = this.passMarks();
     const pipelines = this.sources().map(s => {
       const seen = this.seen(s.id) ?? 0;
       // A pipeline's own link shows every build, as one that broke before its tests ran still matters. Wider links hold unrelated pipelines.
@@ -190,15 +209,15 @@ export class Connections {
         const id = imported.get(b.external)?.id as string | undefined;
         const isNew = !id && !!b.report && (b.finishedAt ?? 0) > seen;
         if (isNew) fresh.add(b.external);
-        return { id: b.id, number: b.number, pipeline: b.pipeline, branch: b.branch, result: b.result, finishedAt: b.finishedAt, url: b.url, report: b.report, size: b.size, isNew, run: id ? { id, counts: countsOf(id) } : null };
+        return { id: b.id, number: b.number, pipeline: b.pipeline, branch: b.branch, result: b.result, finishedAt: b.finishedAt, url: b.url, report: b.report, size: b.size, isNew, tests: b.tests, run: id ? { id, counts: countsOf(id) } : null };
       });
       const run = last.get(s.id);
       return {
-        ...s, checked: this.found.has(s.id) || this.problems.has(s.id) || !!s.error, problem: this.problems.get(s.id) ?? null, newCount: builds.filter(b => b.isNew).length, builds: builds.slice(0, 12),
+        ...s, passMark: marks.own[s.id] ?? marks.usual, ownMark: s.id in marks.own, checked: this.found.has(s.id) || this.problems.has(s.id) || !!s.error, problem: this.problems.get(s.id) ?? null, newCount: builds.filter(b => b.isNew).length, builds: builds.slice(0, 12),
         lastRun: run ? { id: String(run.id), name: String(run.name), startedAt: Number(run.started_at), counts: countsOf(String(run.id)) } : null,
       };
     });
-    return { checking: !!this.checking, checkedAt: this.checkedAt, newCount: fresh.size, pipelines };
+    return { checking: !!this.checking, checkedAt: this.checkedAt, newCount: fresh.size, passMark: marks.usual, pipelines };
   }
 
   /** Stops counting everything found so far as new. */
@@ -342,21 +361,21 @@ export class Connections {
 
   /** Shows what one source would add to a dashboard, before it's saved. */
   preview(source: unknown): Promise<CronView> {
-    const { name, sources } = readDashboard({ name: 'Preview', sources: [source as CronSource] });
-    return this.datadog.view({ id: 'preview', name, sources }, '24h');
+    const { env, services } = (source ?? {}) as Record<string, unknown>;
+    return this.datadog.view({ id: 'preview', ...readDashboard({ name: 'Preview', sources: [source as CronSource], env, services }) }, '24h');
   }
 
   dashboards(): CronDashboard[] {
-    return this.store.db.prepare('SELECT id, name, sources FROM cron_dashboards ORDER BY created_at').all().map(r => ({ id: String(r.id), name: String(r.name), sources: JSON.parse(String(r.sources)) }));
+    return this.store.db.prepare('SELECT id, name, sources, tags FROM cron_dashboards ORDER BY created_at').all().map(r => ({ id: String(r.id), name: String(r.name), sources: JSON.parse(String(r.sources)), ...readTags(JSON.parse(String(r.tags ?? '{}'))) }));
   }
   saveDashboard(input: unknown, id?: string): CronDashboard {
     const d = readDashboard(input);
     if (id) {
-      if (!this.store.db.prepare('UPDATE cron_dashboards SET name = ?, sources = ? WHERE id = ?').run(d.name, JSON.stringify(d.sources), id).changes) throw new AdoError('This dashboard doesn’t exist any more.');
+      if (!this.store.db.prepare('UPDATE cron_dashboards SET name = ?, sources = ?, tags = ? WHERE id = ?').run(d.name, JSON.stringify(d.sources), JSON.stringify({ env: d.env, services: d.services }), id).changes) throw new AdoError('This dashboard doesn’t exist any more.');
       return { id, ...d };
     }
     const created = randomUUID().slice(0, 8);
-    this.store.db.prepare('INSERT INTO cron_dashboards (id, name, sources, created_at) VALUES (?,?,?,?)').run(created, d.name, JSON.stringify(d.sources), Date.now());
+    this.store.db.prepare('INSERT INTO cron_dashboards (id, name, sources, tags, created_at) VALUES (?,?,?,?,?)').run(created, d.name, JSON.stringify(d.sources), JSON.stringify({ env: d.env, services: d.services }), Date.now());
     return { id: created, ...d };
   }
   removeDashboard(id: string) { this.store.db.prepare('DELETE FROM cron_dashboards WHERE id = ?').run(id); }

@@ -33,6 +33,8 @@ export function fakeAdo(origin = 'https://dev.azure.com', download?: (file: stri
         ...b.files.map((f, i) => ({ name: f.includes('html') ? 'playwright-report' : `blob-report-${i + 1}`, resource: { type: 'PipelineArtifact', downloadUrl: `${origin}/_download/${f}`, properties: { artifactsize: '600000' } } })),
       ] });
     }
+    // Published results: a run whose failures were looked into, one with only totals, and none for the rest.
+    if (path === 'test/runs') return json({ value: ({ '505': [{ totalTests: 100, passedTests: 95, unanalyzedTests: 1, runStatistics: [{ outcome: 'Passed', count: 95 }, { outcome: 'Failed', count: 3 }, { outcome: 'NotExecuted', count: 2 }] }], '504': [{ totalTests: 10, passedTests: 4, unanalyzedTests: 6 }, { totalTests: 10, passedTests: 10, unanalyzedTests: 0 }] } as Record<string, unknown[]>)[url.searchParams.get('buildUri')!.split('/').pop()!] ?? [] });
     if (path === 'build/builds') return json({ value: [...builds, plain].reverse() });
     if (path === 'build/definitions') return json({ value: [{ id: 1, name: 'Nightly UI tests', path: '\\', latestCompletedBuild: { id: 505, buildNumber: 'x', finishTime: '2026-12-30T01:00:00Z' } }, { id: 2, name: 'Deploy', path: '\\Ops\\Live' }, { id: 3, name: 'PR checks', path: '\\', latestCompletedBuild: { id: 504, buildNumber: 'x', finishTime: '2026-12-31T01:00:00Z' } }] });
     if (path.startsWith('build/definitions/')) return json({ name: 'Nightly UI tests' });

@@ -108,8 +108,14 @@ export interface BuildStatus {
   /** Whether it seems to hold a test report. Null when that isn't known. */
   report: boolean | null; size: number | null; isNew: boolean;
   run: { id: string; counts: Counts } | null;
+  /** Totals the pipeline published to Azure DevOps, known without importing anything. Only looked up when a build didn't succeed. */
+  tests: Counts | null;
 }
 export interface PipelineStatus extends PipelineSource {
+  /** It's failing when fewer than this percentage of its tests pass. */
+  passMark: number;
+  /** Whether that's its own, rather than the usual one. */
+  ownMark: boolean;
   /** False until Azure DevOps has answered for this one. */
   checked: boolean; problem: string | null; newCount: number;
   /** Newest first. */
@@ -117,7 +123,7 @@ export interface PipelineStatus extends PipelineSource {
   /** The newest results imported from it. */
   lastRun: { id: string; name: string; startedAt: number; counts: Counts } | null;
 }
-export interface PipelineOverview { checking: boolean; checkedAt: number | null; newCount: number; pipelines: PipelineStatus[] }
+export interface PipelineOverview { checking: boolean; checkedAt: number | null; newCount: number; passMark: number; pipelines: PipelineStatus[] }
 
 export type TileType = 'pipelines' | 'failing' | 'trend' | 'flaky' | 'runs' | 'cron' | 'areas' | 'coming';
 export interface Tile {
@@ -178,7 +184,10 @@ export type CronSource =
   | { type: 'kubernetes'; filter: string }
   | { type: 'monitors'; query: string }
   | { type: 'logs'; name: string; success: string; failure: string; everyMinutes: number | null };
-export interface CronDashboard { id: string; name: string; sources: CronSource[] }
+/** Limits what's shown to things with these Datadog tags. */
+export interface TagChoice { env: string | null; services: string[] }
+export interface CronDashboard extends TagChoice { id: string; name: string; sources: CronSource[] }
+export interface DatadogTags { envs: string[]; services: { name: string; /** Where it's been seen. Empty when that isn't known. */ envs: string[] }[]; problems: string[] }
 export type CronStatus = 'ok' | 'failed' | 'late' | 'running' | 'suspended' | 'unknown';
 export type CronCell = 'ok' | 'failed' | 'mixed' | 'unknown' | 'none';
 export interface CronJob {

@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import type { SettingsView } from '../../shared/types.ts';
 import { api, plural, useApi } from './api.ts';
 import { Problem } from './bits.tsx';
+import { TagPickers } from './TagPicker.tsx';
 
 type Changes = Record<string, string | null>;
 interface Form { view: SettingsView; changes: Changes; set: (name: string, value: string | null) => void; keep: (name: string) => void }
@@ -27,6 +28,17 @@ function Field({ form, name, label, help, placeholder, lines, secret }: FieldPro
     control = lines ? <textarea {...props} rows={lines} onChange={e => type(e.target.value)} /> : <input {...props} autoComplete="off" onChange={e => type(e.target.value)} />;
   }
   return <div className="setting"><label htmlFor={id}>{label}</label>{control}{about}</div>;
+}
+
+/** Datadog's environment and services, chosen from a list once there are keys to ask with. */
+function Tags({ form }: { form: Form }) {
+  const { data } = useApi<{ ready: boolean }>('/api/cron');
+  const names = ['DD_ENV', 'DD_SERVICES'], help = 'What new cron dashboards start with. You can choose others on each dashboard. Also used to check for traces.';
+  if (!data?.ready || names.some(n => form.view.outside.includes(n) || form.view.values[n] === null)) return <><Field form={form} name="DD_ENV" label="Usual environment" /><Field form={form} name="DD_SERVICES" label="Usual services" help={`Separated by commas. ${help} Save your keys to choose from a list.`} /></>;
+  const now = (n: string) => (form.changes[n] === undefined ? form.view.values[n] : form.changes[n]) ?? '';
+  return <div className="setting"><b>Usual environment and services</b>
+    <TagPickers start="No usual environment" value={{ env: now('DD_ENV').trim() || null, services: now('DD_SERVICES').split(/[\s,]+/).filter(Boolean) }} onChange={v => { const put = (n: string, to: string) => (to || n in form.view.values ? form.set(n, to) : form.keep(n)); put('DD_ENV', v.env ?? ''); put('DD_SERVICES', v.services.join(', ')); }} />
+    <small>{help}</small></div>;
 }
 
 /** The numbers in use for blocks such as API_1_ and API_2_. */
@@ -121,7 +133,7 @@ export function SettingsPage() {
       <form key={round} onSubmit={e => { e.preventDefault(); if (count && !busy) void save(); }}>
         <section><h2>Azure DevOps</h2>
           <Field form={form} name="ADO_LINKS" label="Links to pipelines or projects" lines={3} placeholder="https://dev.azure.com/org/project" help={<>One per line. Most are easier to add and name on the <a href="#/pipelines">Pipelines</a> page. Links to your own Azure DevOps Server have to go here.</>} />
-          <Field form={form} name="ADO_PAT" label="Access token" secret help="Leave empty to sign in with “az login”. A token needs Build (read), and Code (read) for repos and pull requests." />
+          <Field form={form} name="ADO_PAT" label="Access token" secret help="Leave empty to sign in with “az login”. A token needs Build (read), Test Management (read) for pass percentages, and Code (read) for repos and pull requests." />
         </section>
         <section><h2>Your tests</h2>
           <Field form={form} name="TEST_REPO" label="Test repository" placeholder="https://dev.azure.com/org/project/_git/ui-tests" help="A link, or a folder on this PC. Shows each test’s code and what changed in it." />
@@ -148,8 +160,8 @@ export function SettingsPage() {
         <section><h2>Datadog</h2>
           <Field form={form} name="DD_SITE" label="Site" placeholder="datadoghq.eu" />
           <Field form={form} name="DD_API_KEY" label="API key" secret />
-          <Field form={form} name="DD_APP_KEY" label="Application key" secret help="Needs timeseries_query, plus monitors_read and logs_read_data if you use monitors or logs." />
-          <Field form={form} name="DD_ENV" label="Environment" /><Field form={form} name="DD_SERVICES" label="Services" help="Separated by commas." />
+          <Field form={form} name="DD_APP_KEY" label="Application key" secret help="Needs timeseries_query, plus monitors_read, logs_read_data and apm_read if you use monitors, logs or traces." />
+          <Tags key={view.version} form={form} />
         </section>
         <section><h2>Proscenium</h2>
           <div className="setting"><label className="tick-line"><input type="checkbox" disabled={view.outside.includes('PROSCENIUM_UPDATES')} checked={(changes.PROSCENIUM_UPDATES ?? view.values.PROSCENIUM_UPDATES ?? 'on').trim().toLowerCase() !== 'off'} onChange={e => set('PROSCENIUM_UPDATES', e.target.checked ? 'on' : 'off')} />Look for new versions</label></div>

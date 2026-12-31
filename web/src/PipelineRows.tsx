@@ -10,7 +10,7 @@ import { buildMark, importable, progressOf, standing } from './pipelines.ts';
 function Builds({ pipeline }: { pipeline: PipelineStatus }) {
   if (!pipeline.builds.length) return null;
   return <ol className="build-strip" aria-label="Recent builds, oldest first">{pipeline.builds.slice(0, 10).reverse().map(b => {
-    const { outcome, text } = buildMark(b);
+    const { outcome, text } = buildMark(b, pipeline.passMark);
     const label = `${b.number}: ${text}${b.run ? '' : '. Results not imported'}`;
     return <li key={b.id}><a href={b.run ? `#/runs/${b.run.id}` : b.url} {...(b.run ? {} : { target: '_blank', rel: 'noreferrer' })} aria-label={label} title={label} className={b.run ? undefined : 'outside'}><Mark outcome={outcome} size={16} /></a></li>;
   })}</ol>;

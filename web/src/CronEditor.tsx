@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CronDashboard, CronJob, CronSource, CronView } from '../../shared/types.ts';
+import type { CronDashboard, CronJob, CronSource, CronView, TagChoice } from '../../shared/types.ts';
 import { ago, api, plural } from './api.ts';
+import { TagPickers } from './TagPicker.tsx';
 
 const blank = { kubernetes: { type: 'kubernetes', filter: '' }, monitors: { type: 'monitors', query: '' }, logs: { type: 'logs', name: '', success: '', failure: '', everyMinutes: null } } satisfies Record<CronSource['type'], CronSource>;
 type Of<T extends CronSource['type']> = Extract<CronSource, { type: T }>;
 type Looked = { jobs: CronJob[]; problem: string | null } | 'looking' | null;
 
 /** Asks Datadog what a source would show, once typing has paused. */
-function usePreview(source: CronSource | null): Looked {
-  const key = source && JSON.stringify(source);
+function usePreview(source: CronSource | null, { env, services }: TagChoice): Looked {
+  const key = source && JSON.stringify({ ...source, env, services });
   const [found, setFound] = useState<{ key: string; result: Looked } | null>(null);
   useEffect(() => {
     if (!key) return;
@@ -38,9 +39,9 @@ function namespacesIn(filter: string): string[] | null {
   return one ? [one[1]] : many ? many[1].split(',').map(s => s.trim()) : null;
 }
 
-function Kubernetes({ source, onChange }: { source: Of<'kubernetes'>; onChange: (s: CronSource) => void }) {
-  const everything = usePreview(blank.kubernetes);
-  const matching = usePreview(source);
+function Kubernetes({ source, tags, onChange }: { tags: TagChoice; source: Of<'kubernetes'>; onChange: (s: CronSource) => void }) {
+  const everything = usePreview(blank.kubernetes, tags);
+  const matching = usePreview(source, tags);
   const [custom, setCustom] = useState(namespacesIn(source.filter) === null);
   const picked = namespacesIn(source.filter) ?? [];
   const counts = new Map<string, number>();
@@ -59,8 +60,8 @@ function Kubernetes({ source, onChange }: { source: Of<'kubernetes'>; onChange: 
   </>;
 }
 
-function Monitors({ source, onChange }: { source: Of<'monitors'>; onChange: (s: CronSource) => void }) {
-  const looked = usePreview(source.query.trim() ? source : null);
+function Monitors({ source, tags, onChange }: { tags: TagChoice; source: Of<'monitors'>; onChange: (s: CronSource) => void }) {
+  const looked = usePreview(source.query.trim() ? source : null, tags);
   return <>
     <label className="field">Find monitors by name or tag<input value={source.query} onChange={e => onChange({ ...source, query: e.target.value })} placeholder="backup" /></label>
     <Matches looked={looked} noun="monitor" />
@@ -69,9 +70,9 @@ function Monitors({ source, onChange }: { source: Of<'monitors'>; onChange: (s: 
 
 const often: [string, number | null][] = [['Not sure', null], ['Every 5 minutes', 5], ['Every 15 minutes', 15], ['Every 30 minutes', 30], ['Every hour', 60], ['Every 6 hours', 360], ['Every 12 hours', 720], ['Every day', 1440], ['Every week', 10080]];
 
-function Logs({ source, onChange }: { source: Of<'logs'>; onChange: (s: CronSource) => void }) {
+function Logs({ source, tags, onChange }: { tags: TagChoice; source: Of<'logs'>; onChange: (s: CronSource) => void }) {
   // The name doesn't change what's found, so don't ask again for it.
-  const looked = usePreview(source.success.trim() ? { ...source, name: 'Preview' } : null);
+  const looked = usePreview(source.success.trim() ? { ...source, name: 'Preview' } : null, tags);
   const job = looked && looked !== 'looking' ? looked.jobs[0] : null;
   const listed = often.some(([, m]) => m === source.everyMinutes);
   return <>
@@ -93,16 +94,17 @@ const kinds = {
   logs: ['A job found in logs', 'Anything else that writes a line when it runs'],
 } as const;
 
-export function CronEditor({ dashboard, onClose, onSaved, onDeleted }: { dashboard: CronDashboard | null; onClose: () => void; onSaved: (d: CronDashboard) => void; onDeleted: () => void }) {
+export function CronEditor({ dashboard, usual, ready, onClose, onSaved, onDeleted }: { dashboard: CronDashboard | null; /** What a new dashboard starts with. */ usual: TagChoice; ready: boolean; onClose: () => void; onSaved: (d: CronDashboard) => void; onDeleted: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const nextKey = useRef(0);
   const [name, setName] = useState(dashboard?.name ?? '');
   const [sources, setSources] = useState(() => (dashboard?.sources ?? [blank.kubernetes]).map(source => ({ key: nextKey.current++, source })));
+  const [tags, setTags] = useState<TagChoice>(() => { const { env, services } = dashboard ?? usual; return { env, services }; });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => { dialog.current?.showModal(); }, []);
   const act = async (work: () => Promise<void>) => { setBusy(true); setError(null); try { await work(); } catch (e) { setError((e as Error).message); setBusy(false); } };
-  const save = () => act(async () => onSaved(await api<CronDashboard>(dashboard ? `/api/cron/${dashboard.id}` : '/api/cron', { method: dashboard ? 'PUT' : 'POST', body: JSON.stringify({ name, sources: sources.map(s => s.source) }) })));
+  const save = () => act(async () => onSaved(await api<CronDashboard>(dashboard ? `/api/cron/${dashboard.id}` : '/api/cron', { method: dashboard ? 'PUT' : 'POST', body: JSON.stringify({ name, sources: sources.map(s => s.source), ...tags }) })));
   const remove = () => { if (confirm(`Delete the dashboard "${dashboard!.name}"? Nothing in Datadog changes.`)) void act(async () => { await api(`/api/cron/${dashboard!.id}`, { method: 'DELETE' }); onDeleted(); }); };
 
   return (
@@ -110,11 +112,12 @@ export function CronEditor({ dashboard, onClose, onSaved, onDeleted }: { dashboa
       <form onSubmit={e => { e.preventDefault(); if (!busy) void save(); }}>
         <h2 id="cron-title">{dashboard ? 'Edit dashboard' : 'New dashboard'}</h2>
         <label className="field">Name<input autoFocus value={name} onChange={e => setName(e.target.value)} placeholder="Billing jobs" /></label>
+        {ready && <div className="only"><b>Only show jobs tagged with</b><TagPickers value={tags} onChange={setTags} /></div>}
         {sources.map(({ key, source: s }) => {
           const change = (next: CronSource) => setSources(all => all.map(x => (x.key === key ? { key, source: next } : x)));
           return <div key={key} className="cron-source">
             <header><h3>{kinds[s.type][0]}</h3><button type="button" className="link" onClick={() => setSources(all => all.filter(x => x.key !== key))}>Remove</button></header>
-            {s.type === 'kubernetes' ? <Kubernetes source={s} onChange={change} /> : s.type === 'monitors' ? <Monitors source={s} onChange={change} /> : <Logs source={s} onChange={change} />}
+            {s.type === 'kubernetes' ? <Kubernetes tags={tags} source={s} onChange={change} /> : s.type === 'monitors' ? <Monitors tags={tags} source={s} onChange={change} /> : <Logs tags={tags} source={s} onChange={change} />}
           </div>;
         })}
         <fieldset className="adders"><legend>{sources.length ? 'Add something else' : 'What do you want to see?'}</legend>{(['kubernetes', 'monitors', 'logs'] as const).map(t => <button key={t} type="button" onClick={() => setSources(all => [...all, { key: nextKey.current++, source: blank[t] }])}><b>{kinds[t][0]}</b><small>{kinds[t][1]}</small></button>)}</fieldset>

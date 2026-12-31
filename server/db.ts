@@ -47,6 +47,7 @@ export function openDatabase(dataDir: string) {
   // Columns added since the first version.
   const columns = new Set(db.prepare('PRAGMA table_info(runs)').all().map(c => c.name));
   for (const name of ['external_id', 'source_url']) if (!columns.has(name)) db.exec(`ALTER TABLE runs ADD COLUMN ${name} TEXT`);
+  if (!db.prepare('PRAGMA table_info(cron_dashboards)').all().some(c => c.name === 'tags')) db.exec('ALTER TABLE cron_dashboards ADD COLUMN tags TEXT');
   if (!columns.has('rerun_of')) db.exec('ALTER TABLE runs ADD COLUMN rerun_of INTEGER');
   return db;
 }

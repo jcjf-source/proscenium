@@ -10,7 +10,7 @@ import { byteLimit, ImportError } from './archive.ts';
 import type { BuildRun } from './environments.ts';
 import type { StagedFile } from './ingest.ts';
 import { isCloudAdo, LinkError, type AdoLink } from './links.ts';
-import type { DownloadFile, PipelineArtifact, PipelineBuild } from '../shared/types.ts';
+import type { Counts, DownloadFile, PipelineArtifact, PipelineBuild } from '../shared/types.ts';
 
 /** Azure DevOps' own application ID, which every organisation shares. */
 const ADO_RESOURCE = '499b84ac-1321-427f-aa17-267ca6975798';
@@ -97,7 +97,7 @@ interface RawBuild {
   definition?: { name?: string }; triggerInfo?: Record<string, string>; _links?: { web?: { href?: string } };
 }
 
-export type RecentBuild = Pick<PipelineBuild, 'id' | 'number' | 'pipeline' | 'branch' | 'result' | 'finishedAt' | 'url'> & { external: string; /** Null when it hasn't been looked into. */ report: boolean | null; size: number | null };
+export type RecentBuild = Pick<PipelineBuild, 'id' | 'number' | 'pipeline' | 'branch' | 'result' | 'finishedAt' | 'url'> & { external: string; /** Null when it hasn't been looked into. */ report: boolean | null; size: number | null; tests: Counts | null };
 /** How many of the newest builds to check for a report, whether or not they're new. */
 const LOOK_INTO = 12;
 
@@ -114,6 +114,7 @@ export class AdoClient {
   private readonly get: Fetcher;
   private readonly az: Az;
   private reports = new Map<string, { has: boolean; size: number | null }>();
+  private totals = new Map<string, Counts | null>();
   private token: { value: Promise<string>; until: number } | null = null;
 
   /** `trusted` hosts are the ones named in .env. Credentials never go anywhere else, bar Microsoft's own. */
@@ -278,9 +279,29 @@ export class AdoClient {
           this.reports.set(external, found);
         }
       }
-      out[i] = { external, id, number, pipeline, branch, result, finishedAt, url, report: found?.has ?? null, size: found?.size ?? null };
+      // A build that succeeded has nothing to weigh up.
+      const unsure = i < LOOK_INTO && (result === 'failed' || result === 'partiallySucceeded');
+      if (unsure && !this.totals.has(external)) await this.testTotals(link, id).then(t => this.totals.set(external, t), () => { /* asks again next time */ });
+      out[i] = { external, id, number, pipeline, branch, result, finishedAt, url, report: found?.has ?? null, size: found?.size ?? null, tests: this.totals.get(external) ?? null };
     });
     return out.sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0));
+  }
+
+  /** How many tests passed and failed, when the pipeline publishes its results to Azure DevOps. */
+  private async testTotals(link: AdoLink, build: number): Promise<Counts | null> {
+    type TestRun = { totalTests?: number; passedTests?: number; unanalyzedTests?: number; notApplicableTests?: number; runStatistics?: { outcome?: string; count?: number }[] };
+    const { value } = await this.json<{ value: TestRun[] }>(this.api(link, 'test/runs', { buildUri: `vstfs:///Build/Build/${build}`, includeRunDetails: 'true' }));
+    const sum = { passed: 0, failed: 0, flaky: 0, skipped: 0 };
+    for (const r of value) {
+      const of = (...names: string[]) => (r.runStatistics ?? []).reduce((n, s) => n + (names.includes(s.outcome?.toLowerCase() ?? '') ? s.count ?? 0 : 0), 0);
+      // Failures someone has looked into stop counting as unanalysed, so the full breakdown is better when it's there.
+      const passed = r.runStatistics?.length ? of('passed') : r.passedTests ?? 0;
+      const failed = r.runStatistics?.length ? of('failed', 'error', 'aborted', 'timeout') : r.unanalyzedTests ?? 0;
+      sum.passed += passed;
+      sum.failed += failed;
+      sum.skipped += Math.max(0, (r.totalTests ?? 0) - passed - failed);
+    }
+    return sum.passed + sum.failed ? sum : null;
   }
 
   /** Downloads one artifact, starting again if the connection drops. There's no overall time limit, only one on silence. */

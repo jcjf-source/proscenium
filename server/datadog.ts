@@ -1,7 +1,7 @@
 import { ImportError } from './archive.ts';
 import { networkReason, type Fetcher } from './ado.ts';
 import type { Config } from './env.ts';
-import type { CronCell, CronDashboard, CronJob, CronRange, CronSource, CronStatus, CronView } from '../shared/types.ts';
+import type { CronCell, CronDashboard, CronJob, CronRange, CronSource, CronStatus, CronView, DatadogTags, TagChoice } from '../shared/types.ts';
 
 export class DatadogError extends ImportError {}
 
@@ -103,6 +103,24 @@ export function metricFilter(text: string): string {
   return /\b(AND|OR|NOT|IN)\b/.test(value) ? value : value.split(/[\s,]+/).filter(Boolean).join(',');
 }
 
+/** Adds the chosen environment and services to a metric filter. Datadog doesn't allow commas and words like AND in the same one. */
+export function withMetricTags(filter: string, { env, services }: TagChoice): string {
+  // Tags on metrics are always lower case, with anything unusual turned into an underscore.
+  const tag = (v: string) => v.toLowerCase().replace(/[^\p{L}\p{N}_\-:./]/gu, '_');
+  const own = [env && `env:${tag(env)}`, services.length === 1 && `service:${tag(services[0])}`, services.length > 1 && `service IN (${services.map(tag).join(',')})`].filter(Boolean) as string[];
+  if (!own.length) return filter;
+  if (filter === '*') return own.join(services.length > 1 ? ' AND ' : ',');
+  const words = /\b(AND|OR|NOT|IN)\b/.test(filter);
+  if (!words && services.length < 2) return [filter, ...own].join(',');
+  return [`(${words ? filter : filter.split(',').map(t => t.replace(/^!/, 'NOT ')).join(' AND ')})`, ...own].join(' AND ');
+}
+/** The same for searches, which logs and monitors use. */
+export function withSearchTags(query: string, { env, services }: TagChoice): string {
+  const own = [env && `env:"${env}"`, services.length === 1 && `service:"${services[0]}"`, services.length > 1 && `service:(${services.map(s => `"${s}"`).join(' OR ')})`].filter(Boolean);
+  return own.length && query.trim() ? `(${query.trim()}) ${own.join(' ')}` : query;
+}
+const tagWords = ({ env, services }: TagChoice) => [env && `env:${env}`, services.length && `service:${services.join(' or ')}`].filter(Boolean).join(' and ');
+
 /* The client ---------------------------------------------------------------- */
 
 interface Series { tag_set?: string[]; scope?: string; pointlist?: [number, number | null][] }
@@ -146,11 +164,12 @@ export class Datadog {
     return out;
   }
 
-  private async kubernetes(source: Extract<CronSource, { type: 'kubernetes' }>, from: number, to: number, step: number): Promise<CronJob[]> {
-    const filter = metricFilter(source.filter);
+  private async kubernetes(source: Extract<CronSource, { type: 'kubernetes' }>, tags: TagChoice, from: number, to: number, step: number): Promise<CronJob[]> {
+    const filter = withMetricTags(metricFilter(source.filter), tags);
     const names = ['cronjob.duration_since_last_schedule', 'cronjob.duration_since_last_successful', 'cronjob.spec_suspend', 'job.completion.failed'];
     const [schedule, success, suspended, failed] = await Promise.all(names.map(n => this.metric(`kubernetes_state.${n}`, filter, from, to, step)));
     const keys = new Set([...schedule.keys(), ...success.keys(), ...suspended.keys()]);
+    if (!keys.size && tagWords(tags)) throw new DatadogError(`No Kubernetes cron jobs are tagged ${tagWords(tags)}. Jobs get these tags from the tags.datadoghq.com labels on them, or from the Datadog agent.`);
     if (!keys.size) throw new DatadogError(`No Kubernetes cron jobs found for ${filter === '*' ? 'any tag' : filter}. Check the filter, and that the Datadog agent has kubernetes_state_core turned on.`);
     return [...keys].map(key => {
       const j = judgeKubernetes({ schedule: schedule.get(key) ?? [], success: success.get(key) ?? [], suspended: suspended.get(key) ?? [], failed: failed.get(key) ?? [] }, step, to);
@@ -159,9 +178,9 @@ export class Datadog {
     });
   }
 
-  private async monitors(source: Extract<CronSource, { type: 'monitors' }>): Promise<CronJob[]> {
-    const { monitors = [] } = await this.call<{ monitors?: { id: number; name: string; status: string; last_triggered_ts?: number | null }[] }>(`/api/v1/monitor/search?${new URLSearchParams({ query: source.query, per_page: '100' })}`, 'monitors_read');
-    if (!monitors.length) throw new DatadogError(`No monitors match "${source.query}".`);
+  private async monitors(source: Extract<CronSource, { type: 'monitors' }>, tags: TagChoice): Promise<CronJob[]> {
+    const { monitors = [] } = await this.call<{ monitors?: { id: number; name: string; status: string; last_triggered_ts?: number | null }[] }>(`/api/v1/monitor/search?${new URLSearchParams({ query: withSearchTags(source.query, tags), per_page: '100' })}`, 'monitors_read');
+    if (!monitors.length) throw new DatadogError(`No monitors match "${source.query}"${tagWords(tags) && ` with ${tagWords(tags)}`}.`);
     const map: Record<string, [CronStatus, string]> = { OK: ['ok', 'Monitor is OK'], Alert: ['failed', 'Monitor is alerting'], Warn: ['late', 'Monitor is warning'], 'No Data': ['unknown', 'Monitor has no data'] };
     return monitors.map(m => {
       const [status, reason] = map[m.status] ?? ['unknown', `Monitor is ${m.status.toLowerCase()}`];
@@ -179,9 +198,10 @@ export class Datadog {
     return Array.isArray(points) ? points.map(p => ({ time: Date.parse(p.time), value: p.value })).filter(p => p.value > 0) : [];
   }
 
-  private async logs(source: Extract<CronSource, { type: 'logs' }>, from: number, to: number): Promise<CronJob[]> {
+  private async logs({ success, failure, ...source }: Extract<CronSource, { type: 'logs' }>, tags: TagChoice, from: number, to: number): Promise<CronJob[]> {
+    const works = withSearchTags(success, tags), fails = withSearchTags(failure, tags);
     const seconds = Math.round((to - from) / 1000 / CELLS / 60) * 60;
-    const [good, bad] = await Promise.all([this.count(source.success, from, to, seconds), source.failure.trim() ? this.count(source.failure, from, to, seconds) : Promise.resolve([] as Counts)]);
+    const [good, bad] = await Promise.all([this.count(works, from, to, seconds), fails.trim() ? this.count(fails, from, to, seconds) : Promise.resolve([] as Counts)]);
     const newest = (c: Counts) => (c.length ? Math.max(...c.map(p => p.time)) : null);
     const lastGood = newest(good), lastBad = newest(bad);
     const every = source.everyMinutes ? source.everyMinutes * 60_000 : null;
@@ -191,7 +211,55 @@ export class Datadog {
     else if (lastBad !== null && lastBad >= (lastGood ?? 0)) [status, reason] = ['failed', lastGood ? `No success for ${span(to - lastGood)}` : 'No success in this period'];
     else if (every && to - lastGood! - seconds * 1000 > every) [status, reason] = ['late', `Should run every ${span(every)}, but hasn’t for ${span(to - lastGood!)}`];
     const runs = [...good.map(p => ({ at: p.time, outcome: 'ok' as const })), ...bad.map(p => ({ at: p.time, outcome: 'failed' as const }))].map(r => ({ ...r, at: Math.max(from, r.at) }));
-    return [{ key: `logs:${source.name}:${source.success}`, name: source.name, group: 'Logs', status, reason, lastRun: Math.max(lastGood ?? 0, lastBad ?? 0) || null, lastSuccess: lastGood, history: toCells(runs, from, to), url: `${this.web}/logs?${new URLSearchParams({ query: source.failure.trim() || source.success })}` }];
+    return [{ key: `logs:${source.name}:${success}`, name: source.name, group: 'Logs', status, reason, lastRun: Math.max(lastGood ?? 0, lastBad ?? 0) || null, lastSuccess: lastGood, history: toCells(runs, from, to), url: `${this.web}/logs?${new URLSearchParams({ query: fails.trim() || works })}` }];
+  }
+
+  private known: { until: number; tags: Promise<DatadogTags> } | null = null;
+  /** The environments and services Datadog has seen in the last day. Kept for ten minutes. */
+  tags(): Promise<DatadogTags> {
+    if (!this.known || this.known.until < Date.now()) {
+      const tags = this.findTags();
+      const mine = this.known = { until: Date.now() + 600_000, tags };
+      // Problems are worth another look sooner.
+      tags.then(t => { if (t.problems.length) mine.until = Math.min(mine.until, Date.now() + 30_000); }, () => { mine.until = 0; });
+    }
+    return this.known.tags;
+  }
+
+  private async findTags(): Promise<DatadogTags> {
+    const to = Date.now(), from = to - 86_400_000;
+    type Pair = [env: string | undefined, service: string | undefined];
+    // Together these can't make more than 10,000 groups, which is Datadog's limit.
+    const group_by = [{ facet: 'service', limit: 500, missing: 'N/A' }, { facet: 'env', limit: 20, missing: 'N/A' }];
+    const filter = { query: '*', from: new Date(from).toISOString(), to: new Date(to).toISOString() }, compute = [{ aggregation: 'count', type: 'total' }];
+    type By = Record<string, unknown> | undefined;
+    const pair = (by: By): Pair => [by?.env, by?.service].map(v => (typeof v === 'string' ? v : undefined)) as Pair;
+    const results = await Promise.allSettled([
+      this.call<{ data?: { buckets?: { by?: By }[] } }>('/api/v2/logs/analytics/aggregate', 'logs_read_data', { compute, filter, group_by }).then(r => (r.data?.buckets ?? []).map(b => pair(b.by))),
+      this.call<{ data?: { attributes?: { by?: By } }[] }>('/api/v2/spans/analytics/aggregate', 'apm_read', { data: { type: 'aggregate_request', attributes: { compute, filter, group_by } } }).then(r => (r.data ?? []).map(b => pair(b.attributes?.by))),
+      this.call<{ data?: { attributes?: { services?: string[] } } }>('/api/v2/apm/services?filter%5Benv%5D=*', 'apm_read').then(r => (r.data?.attributes?.services ?? []).map((s): Pair => [undefined, s])),
+      this.call<{ series?: Series[] }>(`/api/v1/query?${new URLSearchParams({ from: String(Math.floor(to / 1000) - 3600), to: String(Math.floor(to / 1000)), query: 'max:kubernetes_state.cronjob.duration_since_last_schedule{*} by {env,service}' })}`, 'timeseries_query').then(r => (r.series ?? []).map((s): Pair => {
+        const tags = Object.fromEntries((s.tag_set?.length ? s.tag_set : s.scope?.split(',') ?? []).map(t => { const i = t.indexOf(':'); return [t.slice(0, i), t.slice(i + 1)]; }));
+        return [tags.env, tags.service];
+      })),
+    ]);
+    const envs = new Map<string, string>(), services = new Map<string, { name: string; envs: Set<string> }>();
+    const real = (v: string | undefined) => (v && v !== 'N/A' && isTag(v) ? v : null);
+    const problems = new Set<string>();
+    for (const r of results) {
+      if (r.status === 'rejected') { if (!(r.reason instanceof DatadogError)) throw r.reason; problems.add(r.reason.message); continue; }
+      for (const [e, s] of r.value) {
+        const env = real(e), service = real(s);
+        // Logs and metrics can spell the same thing with different capitals. The first spelling is used.
+        if (env && !envs.has(env.toLowerCase())) envs.set(env.toLowerCase(), env);
+        if (!service) continue;
+        const known = services.get(service.toLowerCase()) ?? { name: service, envs: new Set<string>() };
+        if (env) known.envs.add(envs.get(env.toLowerCase())!);
+        services.set(service.toLowerCase(), known);
+      }
+    }
+    const sorted = (list: string[]) => list.sort((a, b) => a.localeCompare(b));
+    return { envs: sorted([...envs.values()]), services: [...services.values()].map(s => ({ name: s.name, envs: sorted([...s.envs]) })).sort((a, b) => a.name.localeCompare(b.name)), problems: [...problems] };
   }
 
   /** Kept for a minute, so several open tabs don't use up the rate limit. */
@@ -208,7 +276,7 @@ export class Datadog {
   private async load(dashboard: CronDashboard, range: CronRange): Promise<CronView> {
     const { ms, step } = RANGES[range];
     const to = Date.now(), from = to - ms;
-    const results = await Promise.allSettled(dashboard.sources.map(s => (s.type === 'kubernetes' ? this.kubernetes(s, from, to, step) : s.type === 'monitors' ? this.monitors(s) : this.logs(s, from, to))));
+    const results = await Promise.allSettled(dashboard.sources.map(s => (s.type === 'kubernetes' ? this.kubernetes(s, dashboard, from, to, step) : s.type === 'monitors' ? this.monitors(s, dashboard) : this.logs(s, dashboard, from, to))));
     const order: CronStatus[] = ['failed', 'late', 'unknown', 'running', 'ok', 'suspended'];
     const jobs = new Map<string, CronJob>();
     const problems = new Set<string>();
@@ -219,6 +287,13 @@ export class Datadog {
     }
     return { dashboard, range, from, to, problems: [...problems], jobs: [...jobs.values()].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.group.localeCompare(b.group) || a.name.localeCompare(b.name)) };
   }
+}
+
+/** Anything that could end a quoted value, or a filter, isn't a tag. */
+const isTag = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '' && v.length <= 200 && !/["\\{}()*,\p{Cc}]/u.test(v);
+export function readTags(input: unknown): TagChoice {
+  const { env, services } = (input ?? {}) as Record<string, unknown>;
+  return { env: isTag(env) ? env.trim() : null, services: Array.isArray(services) ? [...new Set(services.filter(isTag).map(s => s.trim()))].slice(0, 50) : [] };
 }
 
 /** Checks a dashboard sent by the page before it's saved. */
@@ -238,5 +313,5 @@ export function readDashboard(input: unknown): Omit<CronDashboard, 'id'> {
     throw new DatadogError('That kind of source isn’t supported.');
   });
   if (!sources.length) throw new DatadogError('Add at least one source of jobs.');
-  return { name, sources };
+  return { name, sources, ...readTags(input) };
 }

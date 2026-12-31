@@ -7,6 +7,7 @@ import { StatusDot } from './CronPage.tsx';
 import { DownloadProgress, type Downloads } from './Downloads.tsx';
 import { HistoryChart } from './History.tsx';
 import { ImportLatest, PipelineRows } from './PipelineRows.tsx';
+import { PassMark } from './PassMark.tsx';
 import { standing, type Pipelines } from './pipelines.ts';
 
 function Source({ source, downloads, runs, newCount, onNews }: { source: PipelineSource; downloads: Downloads; runs: Record<string, string>; newCount: number | null; onNews: () => void }) {
@@ -91,8 +92,9 @@ function PipelinePage({ pipeline: p, pipelines, downloads, runs }: { pipeline: P
     <header className="pipeline-head">
       {name === null ? <h1>{p.name}</h1> : <form onSubmit={e => { e.preventDefault(); void rename(); }}><input autoFocus aria-label="Name" value={name} maxLength={80} onChange={e => setName(e.target.value)} placeholder={p.label} onKeyDown={e => { if (e.key === 'Escape') setName(null); }} /><button className="button">Save</button><button type="button" className="button quiet" onClick={() => setName(null)}>Cancel</button></form>}
       <p className="job-status"><StatusDot status={s.icon} /><span>{s.text}<small>{s.detail}</small></span></p>
-      <p className="links">{name === null && <button className="link" onClick={() => setName(p.name)}>Rename</button>}{!p.error && <a className="link" href={/^https?:/.test(p.url) ? p.url : `https://dev.azure.com/${p.url}`} target="_blank" rel="noreferrer">Open in Azure DevOps</a>}{p.origin === 'app' ? <button className="link" onClick={remove}>Remove</button> : <span className="faint">From ADO_LINKS in .env</span>}</p>
+      <p className="links">{name === null && <button className="link" onClick={() => setName(p.name)}>Rename</button>}{!p.error && <a className="link" href={/^https?:/.test(p.url) ? p.url : `https://dev.azure.com/${p.url}`} target="_blank" rel="noreferrer">Open in Azure DevOps</a>}{p.origin === 'app' ? <button className="link" onClick={remove}>Remove</button> : <span className="faint">Added in Settings</span>}</p>
       {problem && <p className="error" role="alert">{problem}</p>}
+      <PassMark mark={p.passMark} usual={pipelines.data!.passMark} own={p.ownMark} pipeline={p.id} onSaved={pipelines.reload} />
     </header>
     {own.length > 1 && <HistoryChart runs={own} />}
     <Source key={p.id} source={p} downloads={downloads} runs={runs} newCount={p.newCount} onNews={pipelines.reload} />
@@ -124,6 +126,7 @@ export function PipelinesPage({ id, pipelines, downloads }: { id?: string; pipel
     <main className="page">
       <header className="page-head split"><div><h1>Pipelines</h1><p>{data.checking ? 'Checking Azure DevOps…' : data.checkedAt ? `Checked ${ago(data.checkedAt)}.` : ''} {data.newCount > 0 && <>{plural(data.newCount, 'new build')} with test reports. <button className="link" onClick={() => void pipelines.seen()}>Mark as seen</button></>}</p></div>
         <div><button className="button quiet" disabled={data.checking} onClick={() => void pipelines.check()}>Check now</button><ImportLatest pipelines={data.pipelines} downloads={downloads} /><button className="button" onClick={() => setAdding(true)}>Add pipelines</button></div></header>
+      <PassMark mark={data.passMark} usual={data.passMark} onSaved={reload} />
       {data.pipelines.length > 8 && <input type="search" className="find" value={query} onChange={e => setQuery(e.target.value)} placeholder="Find a pipeline" aria-label="Find a pipeline" />}
       <PipelineRows pipelines={shown} downloads={downloads} />
       {!shown.length && <p className="faint">No pipelines match “{query.trim()}”.</p>}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CELLS, Datadog, judgeKubernetes, metricFilter, readDashboard, toCells, type Points } from '../server/datadog.ts';
+import { CELLS, Datadog, judgeKubernetes, metricFilter, readDashboard, readTags, toCells, withMetricTags, withSearchTags, type Points } from '../server/datadog.ts';
 
 const MIN = 60_000, STEP = 300, NOW = Date.UTC(2026, 0, 2);
 /** Builds the two age gauges from when runs started and succeeded, sampled every five minutes. */
@@ -84,7 +84,7 @@ test('builds one view from Kubernetes, monitors and logs, and keeps going when o
     if (String(init?.body).includes('denied')) return reply({ errors: ['Forbidden'] }, 403);
     return reply({ data: { buckets: [{ by: {}, computes: { c0: [{ time: new Date(Date.now() - 2 * 3_600_000).toISOString(), value: failing ? 0 : 3 }] } }] } });
   }) as typeof fetch);
-  const view = await dd.view({ id: '1', name: 'All', sources: [
+  const view = await dd.view({ id: '1', name: 'All', env: null, services: [], sources: [
     { type: 'kubernetes', filter: '' }, { type: 'monitors', query: 'tag:cron' }, { type: 'logs', name: 'Azure timer', success: 'done', failure: 'error', everyMinutes: 30 }, { type: 'logs', name: 'x', success: 'denied', failure: '', everyMinutes: null },
   ] }, '24h');
   assert.deepEqual(view.jobs.map(j => [j.name, j.status]), [['Backup', 'failed'], ['Azure timer', 'late'], ['invoices', 'ok']]);
@@ -93,4 +93,50 @@ test('builds one view from Kubernetes, monitors and logs, and keeps going when o
   const before = calls;
   await dd.view(view.dashboard, '24h');
   assert.equal(calls, before, 'a second look within a minute should use the cache');
+});
+
+test('limits every kind of source to an environment and services', async () => {
+  const one = { env: 'prod', services: ['billing-api'] }, two = { env: 'prod', services: ['billing-api', 'Web App'] }, none = { env: null, services: [] };
+  assert.equal(withMetricTags('*', none), '*');
+  assert.equal(withMetricTags('*', one), 'env:prod,service:billing-api');
+  assert.equal(withMetricTags('team:a,!team:b', one), 'team:a,!team:b,env:prod,service:billing-api');
+  // Commas can't be mixed with words like AND.
+  assert.equal(withMetricTags('team:a,!team:b', two), '(team:a AND NOT team:b) AND env:prod AND service IN (billing-api,web_app)');
+  assert.equal(withMetricTags('kube_namespace IN (a,b)', one), '(kube_namespace IN (a,b)) AND env:prod AND service:billing-api');
+  assert.equal(withSearchTags('done OR finished', two), '(done OR finished) env:"prod" service:("billing-api" OR "Web App")');
+  assert.deepEqual([withSearchTags('', two), withSearchTags('done', none)], ['', 'done']);
+  assert.deepEqual(readTags({ env: 'x" OR "y', services: ['ok', 'ok', 'a) OR (b', '*', 5, ''] }), { env: null, services: ['ok'] });
+
+  const asked: string[] = [];
+  const dd = new Datadog({ site: 'datadoghq.eu', apiKey: 'a', appKey: 'b', env: null, services: [] }, (async (input: string, init?: RequestInit) => {
+    asked.push(`${decodeURIComponent(input.replaceAll('+', ' '))} ${init?.body ?? ''}`);
+    return new Response(JSON.stringify({ series: [], monitors: [], data: { buckets: [] } }), { headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch);
+  const view = await dd.view({ id: '1', name: 'x', ...one, sources: [{ type: 'kubernetes', filter: '' }, { type: 'monitors', query: 'backup' }, { type: 'logs', name: 'Export', success: 'done', failure: 'error', everyMinutes: null }] }, '24h');
+  assert.equal(asked.length, 7);
+  assert.ok(asked.every(q => /env:\\?"?prod/.test(q) && /service:\\?"?billing-api/.test(q)), asked.join('\n'));
+  assert.ok(view.problems.some(p => p.startsWith('No Kubernetes cron jobs are tagged env:prod and service:billing-api.')));
+});
+
+test('lists the environments and services Datadog knows, from whatever the key can read', async () => {
+  let refuse = false, calls = 0;
+  const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  const dd = new Datadog({ site: 'datadoghq.eu', apiKey: 'a', appKey: 'b', env: null, services: [] }, (async (input: string, init?: RequestInit) => {
+    calls++;
+    const { pathname } = new URL(input), body = init?.body ? JSON.parse(String(init.body)) : null;
+    if (refuse || pathname.includes('/spans/')) return reply({ errors: ['Forbidden'] }, 403);
+    if (pathname.includes('/logs/')) {
+      assert.ok(body.group_by.reduce((n: number, g: { limit: number }) => n * g.limit, 1) <= 10_000);
+      return reply({ data: { buckets: [{ by: { env: 'prod', service: 'Billing-API' } }, { by: { env: 'uat', service: 'Billing-API' } }, { by: { env: 'N/A', service: 'orphan' } }, { by: { env: 'prod', service: 'bad"one' } }] } });
+    }
+    if (pathname.includes('/apm/')) return reply({ data: { attributes: { services: ['portal', 'billing-api'] } } });
+    return reply({ series: [{ tag_set: ['env:prod', 'service:nightly'] }, { tag_set: ['env:N/A', 'service:N/A'] }] });
+  }) as typeof fetch);
+  const tags = await dd.tags();
+  assert.deepEqual(tags.envs, ['prod', 'uat']);
+  assert.deepEqual(tags.services, [{ name: 'Billing-API', envs: ['prod', 'uat'] }, { name: 'nightly', envs: ['prod'] }, { name: 'orphan', envs: [] }, { name: 'portal', envs: [] }]);
+  assert.deepEqual(tags.problems, ['The Datadog application key needs the apm_read permission.']);
+  const before = calls;
+  await dd.tags();
+  assert.equal(calls, before, 'asks once');
 });

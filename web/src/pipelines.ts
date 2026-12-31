@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { BuildStatus, Counts, CronStatus, Outcome, PipelineOverview, PipelineStatus } from '../../shared/types.ts';
+import { meetsMark, passRate, rateText } from '../../shared/pass.ts';
 import { ago, api, plural } from './api.ts';
 import { fractionOf, type Downloads } from './Downloads.tsx';
 
@@ -23,31 +24,45 @@ export function usePipelines(arrived: string): Pipelines {
   return { data, error, reload: useCallback(() => void ask(), [ask]), check: useCallback(() => ask('/api/pipelines/overview', 'POST'), [ask]), seen: useCallback(() => ask('/api/pipelines/seen', 'POST'), [ask]) };
 }
 
-const words = (c: Counts) => [c.failed && `${c.failed.toLocaleString('en')} failed`, c.flaky && `${c.flaky.toLocaleString('en')} flaky`].filter(Boolean).join(', ') || `${plural(c.passed, 'test')} passed`;
+const many = (n: number) => n.toLocaleString('en');
+const words = (c: Counts) => {
+  if (!c.failed) return c.flaky ? `${many(c.flaky)} flaky` : `${plural(c.passed, 'test')} passed`;
+  return `${many(c.failed)} failed, ${rateText(passRate(c)!)} passed`;
+};
 const results: Record<string, string> = { succeeded: 'Succeeded', failed: 'Build failed', partiallySucceeded: 'Partly succeeded', canceled: 'Cancelled' };
+const broke = (b: BuildStatus) => b.result === 'failed' || b.result === 'partiallySucceeded';
 
-export interface Standing { icon: CronStatus; bad: boolean; text: string; detail: string; counts: Counts | null; runId: string | null }
+/** How a build did against the pass mark. `unsure` means it failed, but how many tests passed isn't known yet. */
+function judge(b: BuildStatus, mark: number): { state: 'ok' | 'bad' | 'unsure' | 'unknown'; text: string; counts: Counts | null } {
+  if (b.run) return { state: meetsMark(b.run.counts, mark) ? 'ok' : 'bad', text: words(b.run.counts), counts: b.run.counts };
+  if (!broke(b)) return { state: b.result === 'succeeded' ? 'ok' : 'unknown', text: results[b.result] ?? 'Result unknown', counts: null };
+  // With no failed tests, something else broke the build, and no percentage excuses that.
+  if (b.tests?.failed) return { state: meetsMark(b.tests, mark) ? 'ok' : 'bad', text: words(b.tests), counts: b.tests };
+  return { state: !b.tests && b.report && mark < 100 ? 'unsure' : 'bad', text: results[b.result], counts: null };
+}
+
+export interface Standing { icon: CronStatus; bad: boolean; /** The build failed, but its results are needed to say whether that counts. */ unsure: boolean; text: string; detail: string; counts: Counts | null; runId: string | null }
 /** One pipeline in a few words, going by its newest build. */
 export function standing(p: PipelineStatus): Standing {
-  const none = { bad: false, counts: null, runId: null };
+  const none = { bad: false, unsure: false, counts: null, runId: null };
   const [b] = p.builds;
   if (p.error) return { ...none, icon: 'late', text: 'Can’t read this link', detail: p.error };
-  if (b?.run) return { icon: b.run.counts.failed ? 'failed' : 'ok', bad: b.run.counts.failed > 0, text: words(b.run.counts), detail: finished(b), counts: b.run.counts, runId: b.run.id };
   if (b) {
-    const bad = b.result === 'failed' || b.result === 'partiallySucceeded';
-    return { ...none, icon: bad ? 'failed' : b.result === 'succeeded' ? 'ok' : 'unknown', bad, text: results[b.result] ?? 'Result unknown', detail: `${finished(b)}${b.report === false ? '. No test report' : ''}` };
+    const { state, text, counts } = judge(b, p.passMark);
+    const more = state === 'unsure' ? '. Import it to see how many tests passed' : b.report === false && !counts ? '. No test report' : '';
+    return { icon: ({ ok: 'ok', bad: 'failed', unsure: 'late', unknown: 'unknown' } as const)[state], bad: state === 'bad', unsure: state === 'unsure', text, detail: `${finished(b)}${more}`, counts, runId: b.run?.id ?? null };
   }
   // Azure DevOps can't be reached, so fall back on what was imported.
-  if (p.lastRun) return { icon: p.lastRun.counts.failed ? 'failed' : 'ok', bad: p.lastRun.counts.failed > 0, text: words(p.lastRun.counts), detail: `Last imported results, ${ago(p.lastRun.startedAt)}`, counts: p.lastRun.counts, runId: p.lastRun.id };
+  if (p.lastRun) { const ok = meetsMark(p.lastRun.counts, p.passMark); return { ...none, icon: ok ? 'ok' : 'failed', bad: !ok, text: words(p.lastRun.counts), detail: `Last imported results, ${ago(p.lastRun.startedAt)}`, counts: p.lastRun.counts, runId: p.lastRun.id }; }
   if (p.problem) return { ...none, icon: 'late', text: 'Couldn’t check', detail: p.problem };
   if (!p.checked) return { ...none, icon: 'unknown', text: 'Checking…', detail: '' };
   return { ...none, icon: 'unknown', text: p.kind === 'pipeline' ? 'No finished builds' : 'No builds with test reports', detail: '' };
 }
 const finished = (b: BuildStatus) => `${b.number}${b.finishedAt ? `, ${ago(b.finishedAt)}` : ''}`;
 
-export function buildMark(b: BuildStatus): { outcome: Outcome; text: string } {
-  if (b.run) return { outcome: b.run.counts.failed ? 'failed' : b.run.counts.flaky ? 'flaky' : 'passed', text: words(b.run.counts) };
-  return { outcome: b.result === 'failed' || b.result === 'partiallySucceeded' ? 'failed' : b.result === 'succeeded' ? 'passed' : 'skipped', text: results[b.result] ?? 'Result unknown' };
+export function buildMark(b: BuildStatus, mark: number): { outcome: Outcome; text: string } {
+  const { state, text, counts } = judge(b, mark);
+  return { outcome: state === 'ok' ? (counts?.flaky && !counts.failed ? 'flaky' : 'passed') : state === 'bad' ? 'failed' : 'skipped', text };
 }
 
 /** The newest build with results that could be brought in, if they aren't already. */

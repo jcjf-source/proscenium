@@ -6,6 +6,7 @@ import { createApp } from '../server/app.ts';
 import { readTiles } from '../server/dashboard.ts';
 import type { Config } from '../server/env.ts';
 import type { FailingView, FlakyView, PipelineFound, PipelineOverview, PipelineSource, RunSummary, Tile } from '../shared/types.ts';
+import { meetsMark, passRate, rateText } from '../shared/pass.ts';
 import { readLines } from '../web/src/links.ts';
 import { fakeAdo } from './fake-ado.ts';
 import { setup } from './helpers.ts';
@@ -119,4 +120,38 @@ test('reads names beside pasted links, and points out lines without one', () => 
     ],
     unread: ['not a link'],
   });
+});
+
+test('a pass mark decides what counts as failing, for every pipeline or just one', async t => {
+  const c = (passed: number, failed: number, flaky = 0, skipped = 0) => ({ passed, failed, flaky, skipped });
+  assert.equal(passRate(c(90, 5, 5, 40)), 95, 'retries that worked count, skipped tests don’t');
+  assert.equal(passRate(c(0, 0, 0, 3)), null);
+  assert.deepEqual([meetsMark(c(95, 5), 95), meetsMark(c(949, 51), 95), meetsMark(c(9999, 1), 100), meetsMark(c(1, 0, 1), 100), meetsMark(c(0, 0), 100)], [true, false, false, true, true]);
+  assert.deepEqual([rateText(passRate(c(9499, 501))!), rateText(passRate(c(9999, 1))!), rateText(100), rateText(passRate(c(29, 71))!)], ['94.9%', '99.9%', '100%', '29%'], 'never rounds up to the mark');
+
+  const { get, call, settled } = await start(t, ['https://dev.azure.com/org/proj/_build?definitionId=1', 'https://dev.azure.com/org/proj']);
+  const first = await settled();
+  const [one, two] = first.pipelines;
+  assert.deepEqual([first.passMark, one.passMark, one.ownMark], [100, 100, false], 'any failure counts until someone changes it');
+  const put = (body: unknown) => call('/api/pipelines/pass-mark', 'PUT', body);
+  assert.equal((await put({ percent: 95 })).status, 200);
+  assert.equal((await put({ percent: 80.5, pipeline: one.id })).status, 200);
+  let o = await get<PipelineOverview>('/api/pipelines/overview');
+  assert.deepEqual([o.passMark, ...o.pipelines.map(p => [p.passMark, p.ownMark])], [95, [80.5, true], [95, false]]);
+  for (const bad of [{ percent: 0 }, { percent: 101 }, { percent: '90' }, { percent: null }, { percent: 90, pipeline: 'nope' }]) assert.equal((await put(bad)).status, 422, JSON.stringify(bad));
+  await put({ percent: null, pipeline: one.id });
+  o = await get<PipelineOverview>('/api/pipelines/overview');
+  assert.deepEqual([o.pipelines[0].passMark, o.pipelines[0].ownMark, two.id === o.pipelines[1].id], [95, false, true]);
+});
+
+test('reads test totals from Azure DevOps for builds that failed, without importing them', async t => {
+  const { settled, ado } = await start(t, ['https://dev.azure.com/org/proj/_build?definitionId=1']);
+  const { pipelines: [p] } = await settled();
+  const of = (id: number) => p.builds.find(b => b.id === id)!;
+  assert.deepEqual(of(505).tests, { passed: 95, failed: 3, flaky: 0, skipped: 2 }, 'counts failures that were already looked into');
+  assert.deepEqual(of(504).tests, { passed: 14, failed: 6, flaky: 0, skipped: 0 }, 'adds up several test runs');
+  assert.equal(of(502).tests, null, 'nothing published');
+  assert.ok(p.builds.filter(b => b.result === 'succeeded').every(b => b.tests === null));
+  assert.equal(ado.log.filter(l => l.url.includes('test/runs')).length, p.builds.filter(b => b.result === 'failed').length);
+  assert.ok(!ado.log.some(l => l.url.includes('_download')));
 });

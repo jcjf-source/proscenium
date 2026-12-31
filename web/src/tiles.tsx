@@ -7,11 +7,12 @@ import type { Downloads } from './Downloads.tsx';
 import { HistoryChart } from './History.tsx';
 import { PipelineRows } from './PipelineRows.tsx';
 import { standing } from './pipelines.ts';
+import { tagText } from './TagPicker.tsx';
 import { today } from './RuleBits.tsx';
 
 export const kinds: Record<TileType, { name: string; about: string; width: Tile['width'] }> = {
   pipelines: { name: 'Pipelines', about: 'Each pipeline’s latest result and recent builds', width: 6 },
-  failing: { name: 'Failing now', about: 'Errors in the latest results, and how long they’ve been there', width: 3 },
+  failing: { name: 'Failing tests', about: 'Errors in the latest results, and how long they’ve been there', width: 3 },
   trend: { name: 'Failures by run', about: 'Failed and flaky tests over time', width: 3 },
   flaky: { name: 'Flaky tests', about: 'Tests that keep needing a retry to pass', width: 3 },
   runs: { name: 'Latest runs', about: 'The newest results you’ve imported', width: 3 },
@@ -104,7 +105,7 @@ function CronBoard({ board }: { board: CronDashboard }) {
     {data.problems.map(p => <p key={p} className="note">{p}</p>)}
     {odd.length > 0 && <ul className="lines">{odd.slice(0, 6).map(j => <li key={j.key}><StatusDot status={j.status} /><div><a href={`#/cron/${board.id}`}>{j.name}</a><small>{cronWords[j.status]} · {j.reason}</small></div></li>)}</ul>}
     {data.jobs.length > 0 && !odd.length ? <p className="all-good"><StatusDot status="ok" />{data.jobs.length === 1 ? 'The job is healthy.' : `All ${data.jobs.length} jobs are healthy.`}</p>
-      : <Quiet>{!data.jobs.length ? 'No jobs found.' : `${odd.length > 6 ? `And ${odd.length - 6} more. ` : ''}${plural(fine, 'other job')} fine.`} <a href={`#/cron/${board.id}`}>Open {board.name}</a></Quiet>}
+      : <Quiet>{!data.jobs.length ? 'No jobs found.' : `${odd.length > 6 ? `And ${odd.length - 6} more. ` : ''}${plural(fine, 'other job')} fine.`} <a href={`#/cron/${board.id}`}>Open {board.name}</a>{tagText(board) && `, showing ${tagText(board)}`}</Quiet>}
   </>;
 }
 
@@ -123,7 +124,8 @@ function Coming() {
   return <><ul className="lines plain">{next.map(c => <li key={c.on + c.text}><div><a href={`#/rules/${c.area}`}>{c.label}</a><small>{c.text}{c.planned && ' Planned, not yet law.'}</small></div></li>)}</ul><Quiet>Checked {when(Date.parse(data.checked)).split(',')[0]}.</Quiet></>;
 }
 
-const failingFirst = (list: PipelineStatus[]) => [...list].sort((a, b) => Number(standing(b).bad) - Number(standing(a).bad));
+const worry = (p: PipelineStatus) => { const s = standing(p); return s.bad ? 2 : s.unsure ? 1 : 0; };
+const failingFirst = (list: PipelineStatus[]) => [...list].sort((a, b) => worry(b) - worry(a));
 
 export function TileBody(props: Shared) {
   const { tile, pipelines, downloads } = props;

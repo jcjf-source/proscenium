@@ -2,6 +2,14 @@
 
 The section for a version becomes its release notes, and is what people see in the app before they update. Keep it to plain bullet points.
 
+## 1.1.4
+
+- Choose what counts as a failing pipeline: set the percentage of tests that has to pass on the Pipelines page. A pipeline can have its own. Until you change it, one failed test still counts as failing
+- Pass percentages also show for failed builds you haven't imported, when the pipeline publishes its test results to Azure DevOps
+- Choose a Datadog environment and services from dropdowns on the Cron jobs page, filled in from your Datadog account
+- The same dropdowns are in Settings, for what new cron dashboards start with
+- The Failing now tile is now called Failing tests, as it lists every failed test whatever the percentage
+
 ## 1.1.3
 
 - Change your settings inside Proscenium, with no need to edit the .env file by hand. Open Connections, then choose Edit settings
