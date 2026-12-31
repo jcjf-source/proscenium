@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
@@ -7,6 +7,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { listRuns } from '../server/queries.ts';
+import { closest, findListed } from '../server/find.ts';
+import type { ListedTest } from '../server/listing.ts';
 import { checkReruns, readEnvironments, rerunFolder, Reruns, selectTest, type RerunEnvironment } from '../server/reruns.ts';
 import { setup } from './helpers.ts';
 
@@ -27,6 +29,21 @@ test('picks out exactly one test, whatever is in its name', () => {
   assert.ok(name.test('edge a/pay.spec.ts Pay (card) costs £5.00 --headed') && name.test('edge a/pay.spec.ts Pay (card) costs £5.00 --headed @smoke'));
   assert.ok(!name.test('edge a/pay.spec.ts Pay (card) costs £5.00 --headed twice') && !name.test('edge a/pay.spec.ts Pay (card) costs £5x00 --headed'));
   assert.equal(project, '--project=edge');
+  assert.ok(new RegExp(selectTest({ file: 'C:\\x\\a\\pay.spec.ts', path: [], title: 'x', project: '' })[0]).test('C:\\x\\a\\pay.spec.ts'));
+});
+
+test('finds a test in Playwright’s own list', () => {
+  const listed = (file: string, title: string, projects = ['edge'], path: string[] = []): ListedTest => ({ file, at: file, line: 1, title, path, projects, skipped: false });
+  const want = (file: string, title: string, project = 'edge') => ({ file, title, project, path: [] });
+  const list = [listed('C:\\r\\a\\pay.spec.ts', 'pays'), listed('C:\\r\\b\\pay.spec.ts', 'pays'), listed('C:\\r\\cards.spec.ts', 'adds a card', ['chrome']), listed('C:\\r\\cards.spec.ts', 'removes a card', ['chrome', 'phone'])];
+  const got = (w: ReturnType<typeof want>) => { const m = findListed(list, w); return m && ('problem' in m ? m.problem : [m.test.file, m.project, m.notes.length]); };
+  assert.deepEqual(got(want('b/pay.spec.ts', 'pays')), ['C:\\r\\b\\pay.spec.ts', 'edge', 0]);
+  assert.match(String(got(want('old/pay.spec.ts', 'pays'))), /has 2 tests with this name/);
+  assert.deepEqual(got(want('old/wallet.spec.ts', 'adds a card')), ['C:\\r\\cards.spec.ts', 'chrome', 2]);
+  assert.match(String(got(want('cards.spec.ts', 'removes a card'))), /“chrome”, “phone”/);
+  assert.equal(got(want('cards.spec.ts', 'adds a bank card')), null);
+  assert.equal(closest(list, want('cards.spec.ts', 'adds a bank card'))?.title, 'adds a card');
+  assert.equal(closest(list, want('cards.spec.ts', 'signs in')), null);
 });
 
 /** A small Playwright project that only calls an API, so it needs no browser. */
@@ -35,6 +52,8 @@ async function project(t: TestContext) {
   let status = 503;
   const server = createServer((_, res) => res.writeHead(status).end('{}'));
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
+  // So a failed test can't keep the whole run waiting.
+  server.unref();
   t.after(() => server.close());
   const host = `127.0.0.1:${(server.address() as AddressInfo).port}`;
   const folder = join(dir, 'repo', 'e2e');
@@ -89,6 +108,27 @@ test('reruns one test where it failed, and keeps it out of the history', { timeo
   assert.equal((p.db.prepare('SELECT COUNT(*) n FROM runs').get() as { n: number }).n, 0);
 });
 
+test('follows a test that has moved, and says when its file won’t load', { timeout: 60_000 }, async t => {
+  const p = await project(t);
+  const pays = p.find('pays'), spec = join(p.folder, 'tests', 'pay.spec.ts'), code = await readFile(spec, 'utf8');
+  p.fix();
+  await mkdir(join(p.folder, 'tests', 'cards'));
+  await writeFile(join(p.folder, 'tests', 'cards', 'checkout.spec.ts'), code);
+  await writeFile(spec, "import { test } from '@playwright/test';\ntest('other', () => {});");
+  await p.reruns.start(pays, '1', false);
+  const moved = await p.finish(pays);
+  assert.equal(moved.problem, null);
+  assert.equal(moved.results[0].outcome, 'passed');
+  assert.match(moved.results[0].warnings[0], /moved to .*checkout\.spec\.ts/);
+
+  await rm(join(p.folder, 'tests', 'cards'), { recursive: true });
+  await writeFile(spec, `throw new Error('no key: very-secret-value');\n${code}`);
+  await p.reruns.start(pays, '1', false);
+  const broken = (await p.finish(pays)).problem!.message;
+  assert.match(broken, /couldn’t load .*pay\.spec\.ts: .*no key/);
+  assert.doesNotMatch(broken, /very-secret-value/);
+});
+
 test('stops a rerun, explains a missing test, and keeps settings private', { timeout: 60_000 }, async t => {
   const p = await project(t);
   const waits = p.find('waits');
@@ -99,6 +139,18 @@ test('stops a rerun, explains a missing test, and keeps settings private', { tim
   const stopped = await p.finish(waits);
   assert.ok(Date.now() - began < 10_000);
   assert.deepEqual([stopped.results.length, stopped.problem], [0, null]);
+
+  // Stopped while Playwright is still being asked for the test, by a config that never finishes loading.
+  const config = join(p.folder, 'playwright.config.ts'), usual = await readFile(config, 'utf8');
+  await writeFile(config, `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25_000);\n${usual}`);
+  await p.reruns.start(waits, '1', false);
+  await sleep(1000);
+  assert.deepEqual((await p.view(waits)).running?.lines, ['Finding this test in your copy…']);
+  const asked = Date.now();
+  p.reruns.stop(waits);
+  assert.equal((await p.finish(waits)).problem, null);
+  assert.ok(Date.now() - asked < 10_000);
+  await writeFile(config, usual);
 
   const gone = p.find('was renamed');
   await p.reruns.start(gone, '1', false);

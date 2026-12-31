@@ -7,9 +7,12 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { parseEnv } from 'node:util';
 import { ImportError } from './archive.ts';
-import { filesIn, findWays, hides, named, type BuildRun, type Way, type Ways } from './environments.ts';
+import { editorEnv } from './ask.ts';
+import { filesIn, findWays, hides, named, repoTop, type BuildRun, type Way, type Ways } from './environments.ts';
+import { closest, findListed, type Wanted } from './find.ts';
 import type { Store } from './ingest.ts';
 import { parseRepo, splitList } from './links.ts';
+import { listTests } from './listing.ts';
 import { redact, stripAnsi } from './text.ts';
 import { traceHosts } from './traffic.ts';
 import type { Check, Outcome, RerunOption, RerunResult, RerunView } from '../shared/types.ts';
@@ -119,15 +122,15 @@ const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&').replace
 
 /** Picks out one test. Matches by name, as line numbers move between versions. The values come from reports, so they're always escaped. */
 export function selectTest(test: { file: string; path: string[]; title: string; project: string }): string[] {
-  const file = test.file.replace(/\\/g, '/').replace(/^(?:\.{0,2}\/)+/, '');
+  const file = test.file.replace(/\\/g, '/').replace(/^[a-z]:/i, '').replace(/^(?:\.{0,2}\/)+/, '');
   const names = [basename(file), ...test.path, test.title].map(s => s.trim()).filter(Boolean).map(escape).join('\\s+');
   return [`[\\\\/]${file.split('/').map(escape).join('[\\\\/]')}$`, `--grep=${names}(?:\\s+@|\\s*$)`, ...(test.project ? [`--project=${test.project}`] : [])];
 }
 
-interface Job { testId: number; environment: string; startedAt: number; child: ChildProcess | null; lines: string[]; stopped: boolean }
+interface Job { testId: number; environment: string; startedAt: number; child: ChildProcess | null; /** Playwright, while it's being asked for the test. */ asking: Set<ChildProcess>; lines: string[]; stopped: boolean }
 type Row = Record<string, any>;
 
-const stop = ({ child }: Job) => { if (child) stopTree(child); };
+const stop = ({ child, asking }: Job) => { for (const c of [child, ...asking]) if (c) stopTree(c); };
 export function stopTree(child: ChildProcess) {
   if (!child.pid || child.exitCode !== null) return;
   // Playwright starts browsers and workers of its own, which have to go too.
@@ -294,7 +297,7 @@ export class Reruns {
     if (!test || test.rerun_of !== null) throw new RerunError('This test can’t be rerun.');
     if (!this.config.folder) throw new RerunError('Choose the folder to rerun tests from in Settings first.');
     if (this.job) throw new RerunError('Another test is being rerun. Wait for it to finish, or stop it.');
-    const job: Job = { testId: id, environment: '', startedAt: Date.now(), child: null, lines: [], stopped: false };
+    const job: Job = { testId: id, environment: '', startedAt: Date.now(), child: null, asking: new Set(), lines: [], stopped: false };
     this.job = job;
     this.problems.delete(id);
     try {
@@ -379,24 +382,53 @@ export class Reruns {
   /** For when Proscenium closes. */
   close() { for (const c of this.closing) c(); if (this.job) { this.job.stopped = true; stop(this.job); } }
 
+  /**
+   * Asks the project's own Playwright where the test is, the way the Test suite page does. That runs no tests.
+   * Null when it gives no list, and then the test is picked out by its name alone.
+   */
+  private async seek(job: Job, wanted: Wanted, project: Project, env: Record<string, string | undefined>, secrets: string[]): Promise<{ wanted: Wanted; folder: string; notes: string[] } | { problem: string } | null> {
+    const root = this.config.folder!, [file] = selectTest(wanted);
+    const ask = (only?: string) => listTests({ cli: project.cli, config: project.config, folders: [project.folder, root], env, running: job.asking, only, stopped: () => job.stopped, importers: () => [], clean: line => clean(line, secrets) });
+    let list = await ask(file), match = list.tests && findListed(list.tests, wanted);
+    // Its file may have been moved or renamed, so look through the rest.
+    if (list.tests && !match && !list.left.length && !job.stopped) { list = await ask(); match = list.tests && findListed(list.tests, wanted); }
+    if (!list.tests) return null;
+    if (match && 'problem' in match) return match;
+    if (match) return { wanted: { ...wanted, file: match.test.file, project: match.project }, folder: list.folder ?? project.folder, notes: match.notes };
+    const broken = list.broken.find(b => new RegExp(file, 'i').test(b.file));
+    if (broken) {
+      const extra = Object.keys(editorEnv([root, project.folder, await repoTop(root)])).filter(k => !(k in env));
+      return { problem: `Playwright couldn’t load ${broken.file}: ${broken.message}${extra.length ? ` VS Code also gives your tests ${extra.join(', ')}. If they need ${extra.length === 1 ? 'it' : 'them'}, add ${extra.length === 1 ? 'it' : 'them'} as extra variables for reruns in Settings.` : ''}` };
+    }
+    const near = closest(list.tests, wanted);
+    return { problem: `This test isn’t in ${project.folder}. It may have been renamed or removed, or your copy may be out of date.${near ? ` The closest name is “${near.title}”, in ${near.file}.` : ''}` };
+  }
+
   private async run(job: Job, test: Row, target: Target, headed: boolean) {
     const { project, name } = target;
     const work = join(this.store.dataDir, 'staging', `rerun-${randomUUID().slice(0, 8)}`);
     const output = join(work, 'results'), report = join(work, 'report.json');
     await mkdir(output, { recursive: true });
     try {
+      const settings = { ...this.config.base, ...this.config.always, ...target.set, PLAYWRIGHT_FORCE_TTY: '0', FORCE_COLOR: '0' };
+      const secrets = [...Object.entries({ ...this.config.always, ...target.set }).filter(([k, v]) => v.length >= 4 && hides(k)).map(([, v]) => v), ...await privateValues(this.config.folder!, name.split(' ')[0])];
+      const wanted: Wanted = { file: test.file, path: JSON.parse(test.path), title: test.title, project: target.testProject };
+      job.lines.push('Finding this test in your copy…');
+      const found = await this.seek(job, wanted, project, settings, secrets);
+      job.lines.length = 0;
+      if (job.stopped) return;
+      if (found && 'problem' in found) return void this.problems.set(job.testId, { message: found.problem, output: '' });
       const [major, minor] = project.version.split('.').map(Number);
       const args = [
-        project.cli, 'test', ...selectTest({ file: test.file, path: JSON.parse(test.path), title: test.title, project: target.testProject }), `--config=${project.config}`,
+        project.cli, 'test', ...selectTest(found?.wanted ?? wanted), `--config=${project.config}`,
         '--reporter=list,json', '--trace=on', '--retries=0', '--repeat-each=1', '--workers=1', `--output=${output}`,
         // Otherwise a missing snapshot is written into the user's repo, and the test passes next time.
         ...(major > 1 || minor >= 50 ? ['--update-snapshots=none'] : []), ...(headed ? ['--headed'] : []),
       ];
-      const env = { ...this.config.base, ...this.config.always, ...target.set, PLAYWRIGHT_JSON_OUTPUT_FILE: report, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_FORCE_TTY: '0', FORCE_COLOR: '0' };
-      const secrets = [...Object.entries({ ...this.config.always, ...target.set }).filter(([k, v]) => v.length >= 4 && hides(k)).map(([, v]) => v), ...await privateValues(this.config.folder!, name.split(' ')[0])];
+      const env = { ...settings, PLAYWRIGHT_JSON_OUTPUT_FILE: report, PLAYWRIGHT_JSON_OUTPUT_NAME: report };
       const code = await new Promise<number | null>((done, fail) => {
         if (job.stopped) return done(null);
-        const child = spawn(process.execPath, args, { cwd: project.folder, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
+        const child = spawn(process.execPath, args, { cwd: found?.folder ?? project.folder, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
         job.child = child;
         const timer = setTimeout(() => { job.lines.push('Stopped after 30 minutes.'); stop(job); }, LIMIT);
         for (const stream of [child.stdout, child.stderr]) {
@@ -420,7 +452,7 @@ export class Reruns {
 
       // A test may print a password it was given. Traces are kept as Playwright made them.
       if (secrets.length) await writeFile(report, secrets.reduce((text, s) => text.replaceAll(JSON.stringify(s).slice(1, -1), '[hidden]'), await readFile(report, 'utf8')));
-      const warnings: string[] = [];
+      const warnings = [...(found?.notes ?? [])];
       const used = await hostsUsed(output);
       const wrong = used.length ? target.check(used) : null;
       if (wrong) warnings.push(wrong);

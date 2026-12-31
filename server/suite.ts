@@ -115,7 +115,7 @@ export class Suite {
 
   /** Asks the project's own Playwright for its tests. */
   private async list(layout: Layout, importers: (file: string) => string[]): Promise<Listing> {
-    const { root, config, run, environment } = layout, none: Listing = { tests: null, dirs: [], problem: null, broken: [], left: [] };
+    const { root, config, run, environment } = layout, none: Listing = { tests: null, dirs: [], problem: null, broken: [], left: [], folder: null };
     let cli: string;
     try { ({ cli } = await locate(config)); } catch (e) { if (e instanceof RerunError) return { ...none, problem: e.message }; throw e; }
     const folders = [root, dirname(config)], editor = editorEnv([root, dirname(config), await repoTop(root)]);
