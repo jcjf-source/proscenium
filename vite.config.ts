@@ -1,0 +1,10 @@
+import react from '@vitejs/plugin-react';
+import { defineConfig } from 'vite';
+
+const api = 'http://127.0.0.1:4600';
+export default defineConfig({
+  root: 'web',
+  plugins: [react()],
+  build: { outDir: '../dist', emptyOutDir: true },
+  server: { port: 4601, host: '127.0.0.1', proxy: { '/api': api, '/attachments': api, '/trace-viewer': api } },
+});

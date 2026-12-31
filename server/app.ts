@@ -1,0 +1,130 @@
+import { randomUUID } from 'node:crypto';
+import { createReadStream, createWriteStream, existsSync } from 'node:fs';
+import { mkdir, readFile, rm, stat } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { dirname, extname, join, resolve, sep } from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { Hono, type Context } from 'hono';
+import { byteLimit, ImportError } from './archive.ts';
+import { runDoctor } from './doctor.ts';
+import { root, type Config } from './env.ts';
+import type { StagedFile, Store } from './ingest.ts';
+import { getRun, getTest, listRuns } from './queries.ts';
+
+const types: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.webmanifest': 'application/manifest+json',
+  '.ttf': 'font/ttf', '.woff2': 'font/woff2', '.woff': 'font/woff', '.png': 'image/png', '.wasm': 'application/wasm',
+};
+const traceViewer = join(dirname(createRequire(import.meta.url).resolve('playwright-core/package.json')), 'lib/vite/traceViewer');
+const samplesDir = join(root, 'samples');
+const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+
+export function createApp(store: Store, config: Config) {
+  const app = new Hono();
+  const staging = join(config.dataDir, 'staging');
+  const uploads = new Map<string, StagedFile[]>();
+
+  // The app has no login, so only pages it served itself, on this machine, may use it.
+  app.use('*', async (c, next) => {
+    if (!LOCAL.test(c.req.header('host') ?? '')) return c.json({ error: 'Open Proscenium at localhost.' }, 403);
+    const origin = c.req.header('origin');
+    if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && origin && !LOCAL.test(origin.replace(/^https?:\/\//, ''))) return c.json({ error: 'Request refused.' }, 403);
+    await next();
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header('Referrer-Policy', 'no-referrer');
+  });
+  app.onError((e, c) => {
+    if (e instanceof ImportError) return c.json({ error: e.message }, 422);
+    console.error(e);
+    return c.json({ error: 'Something went wrong. The terminal running Proscenium has the details.' }, 500);
+  });
+
+  const file = async (c: Context, base: string, path: string, cache = false) => {
+    const full = resolve(base, `.${sep}${path}`);
+    if (!full.startsWith(resolve(base) + sep) || !existsSync(full) || !(await stat(full)).isFile()) return null;
+    return c.body(Readable.toWeb(createReadStream(full)) as ReadableStream, 200, {
+      'content-type': types[extname(full)] ?? 'application/octet-stream', 'cache-control': cache ? 'public, max-age=31536000, immutable' : 'no-cache',
+    });
+  };
+
+  app.get('/api/runs', c => c.json(listRuns(store.db)));
+  app.get('/api/runs/:id', c => { const run = getRun(store.db, c.req.param('id')); return run ? c.json(run) : c.json({ error: 'This run doesn’t exist any more.' }, 404); });
+  app.delete('/api/runs/:id', async c => { await store.remove([c.req.param('id')]); return c.json({ ok: true }); });
+  app.get('/api/tests/:id', c => { const test = getTest(store.db, Number(c.req.param('id'))); return test ? c.json(test) : c.json({ error: 'This test doesn’t exist any more.' }, 404); });
+  app.get('/api/doctor', async c => c.json(await runDoctor(config)));
+
+  app.post('/api/imports', async c => {
+    const id = randomUUID();
+    await mkdir(join(staging, id), { recursive: true });
+    uploads.set(id, []);
+    return c.json({ id });
+  });
+  app.put('/api/imports/:id/files', async c => {
+    const id = c.req.param('id');
+    const files = uploads.get(id);
+    const body = c.req.raw.body;
+    if (!files || !body) return c.json({ error: 'This import has expired. Start again.' }, 404);
+    const name = (c.req.query('name') ?? 'report').split(/[\\/]/).pop()!.slice(0, 200);
+    const path = join(staging, id, randomUUID());
+    const limit = byteLimit(config.maxUploadBytes, `${name} is over the ${Math.round(config.maxUploadBytes / 1024 ** 2)} MB limit. Raise PROSCENIUM_MAX_UPLOAD_MB in .env to import it.`);
+    await pipeline(Readable.fromWeb(body as import('node:stream/web').ReadableStream), limit, createWriteStream(path));
+    files.push({ path, name });
+    return c.json({ ok: true });
+  });
+  app.post('/api/imports/:id/commit', async c => {
+    const id = c.req.param('id');
+    const files = uploads.get(id);
+    if (!files?.length) return c.json({ error: 'There are no files to import.' }, 422);
+    const { separate, name } = await c.req.json<{ separate?: boolean; name?: string }>();
+    const work = join(staging, id);
+    uploads.delete(id);
+    try {
+      // Upload order depends on timing, and the first name becomes the run's name.
+      files.sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
+      const runs = [];
+      if (separate) for (const f of files) runs.push(await store.import([f], work));
+      else runs.push(await store.import(files, work, { name }));
+      return c.json({ runs });
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+  app.delete('/api/imports/:id', async c => {
+    if (uploads.delete(c.req.param('id'))) await rm(join(staging, c.req.param('id')), { recursive: true, force: true });
+    return c.json({ ok: true });
+  });
+
+  app.post('/api/samples', async c => {
+    if (!existsSync(join(samplesDir, 'manifest.json'))) return c.json({ error: 'The sample reports are missing. Run "npm run samples" to make them.' }, 404);
+    await store.remove(listRuns(store.db).filter(r => r.isSample).map(r => r.id));
+    const manifest = JSON.parse(await readFile(join(samplesDir, 'manifest.json'), 'utf8')) as { name: string; branch: string; files: string[]; startedAt: string }[];
+    const work = join(staging, randomUUID());
+    await mkdir(work, { recursive: true });
+    try {
+      for (const s of manifest) await store.import(s.files.map(f => ({ path: join(samplesDir, f), name: f })), work, { name: s.name, branch: s.branch, isSample: true, startedAt: Date.parse(s.startedAt) });
+    } finally { await rm(work, { recursive: true, force: true }); }
+    return c.json({ ok: true });
+  });
+  app.delete('/api/samples', async c => { await store.remove(listRuns(store.db).filter(r => r.isSample).map(r => r.id)); return c.json({ ok: true }); });
+
+  // Attachments come from reports, so never let one run as a page on this origin.
+  app.get('/attachments/:id/:name', async c => {
+    const row = store.db.prepare('SELECT sha, content_type FROM attachments WHERE id = ?').get(Number(c.req.param('id')));
+    if (!row?.sha) return c.json({ error: 'This attachment wasn’t included in the report.' }, 404);
+    const type = String(row.content_type);
+    const inline = /^(image\/(png|jpeg|webp|gif)|video\/(webm|mp4)|text\/(plain|markdown)|application\/json)$/.test(type);
+    return c.body(Readable.toWeb(createReadStream(store.attachmentPath(String(row.sha)))) as ReadableStream, 200, {
+      'content-type': type.startsWith('text/') ? 'text/plain; charset=utf-8' : inline || type === 'application/zip' ? type : 'application/octet-stream',
+      'content-disposition': inline ? 'inline' : 'attachment', 'content-security-policy': "sandbox; default-src 'none'", 'cache-control': 'private, max-age=3600',
+    });
+  });
+
+  app.get('/trace-viewer/*', async c => (await file(c, traceViewer, decodeURIComponent(c.req.path.slice('/trace-viewer/'.length)) || 'index.html')) ?? c.notFound());
+  app.get('/api/*', c => c.json({ error: 'Not found.' }, 404));
+  app.get('/*', async c => {
+    const path = decodeURIComponent(c.req.path.slice(1));
+    return (await file(c, join(root, 'dist'), path || 'index.html', path.startsWith('assets/'))) ?? (await file(c, join(root, 'dist'), 'index.html')) ?? c.text('The interface hasn’t been built yet. Run "npm run build", then reload.', 503);
+  });
+  return app;
+}

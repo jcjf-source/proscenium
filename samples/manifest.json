@@ -1,0 +1,54 @@
+[
+  {
+    "name": "Nightly 1041",
+    "branch": "main",
+    "files": [
+      "1-nightly-1041-shard-1.zip",
+      "1-nightly-1041-shard-2.zip"
+    ],
+    "startedAt": "2026-12-26T02:00:00.000Z"
+  },
+  {
+    "name": "Nightly 1042",
+    "branch": "main",
+    "files": [
+      "2-nightly-1042-shard-1.zip",
+      "2-nightly-1042-shard-2.zip"
+    ],
+    "startedAt": "2026-12-27T02:00:00.000Z"
+  },
+  {
+    "name": "Nightly 1043",
+    "branch": "main",
+    "files": [
+      "3-nightly-1043-html-report.zip"
+    ],
+    "startedAt": "2026-12-28T02:00:00.000Z"
+  },
+  {
+    "name": "Nightly 1044",
+    "branch": "main",
+    "files": [
+      "4-nightly-1044-shard-1.zip",
+      "4-nightly-1044-shard-2.zip"
+    ],
+    "startedAt": "2026-12-29T02:00:00.000Z"
+  },
+  {
+    "name": "PR 318: product page",
+    "branch": "feature/product-page",
+    "files": [
+      "5-pr-318-product-page-shard-1.zip",
+      "5-pr-318-product-page-shard-2.zip"
+    ],
+    "startedAt": "2026-12-30T02:00:00.000Z"
+  },
+  {
+    "name": "Nightly 1045",
+    "branch": "main",
+    "files": [
+      "6-nightly-1045-pipeline-artifact.zip"
+    ],
+    "startedAt": "2026-12-31T02:00:00.000Z"
+  }
+]
