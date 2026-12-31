@@ -67,7 +67,7 @@ function Source({ source, downloads, runs, newCount, onNews }: { source: Pipelin
               <td>{run ? <a href={`#/runs/${run}`}>View results</a> : queued ? <><span className="faint">Waiting its turn</span> <button className="link" onClick={() => void drop(job.id)}>Remove</button></> : !going && b.artifacts.length > 0 && <button className="button quiet" onClick={() => void start([b])}>{failed ? 'Try again' : 'Import'}</button>}</td>
             </tr>
             {(going || failed || (big.length > 0 && !run)) && <tr className="more"><td colSpan={5}>{going ? <DownloadProgress download={job} onRemove={() => void drop(job.id)} /> : failed ? <p className="error" role="alert">{job.error}</p>
-              : <p className="faint">{big.map(a => a.name).join(', ')} {big.length === 1 ? 'is' : 'are'} over the size limit and won’t be included. Raise PROSCENIUM_MAX_UPLOAD_MB in .env to import {big.length === 1 ? 'it' : 'them'}.</p>}</td></tr>}
+              : <p className="faint">{big.map(a => a.name).join(', ')} {big.length === 1 ? 'is' : 'are'} over the size limit and won’t be included. Raise the limit in <a href="#/settings">Settings</a> to import {big.length === 1 ? 'it' : 'them'}.</p>}</td></tr>}
             </Fragment>;
           })}</tbody>
         </table>

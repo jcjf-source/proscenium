@@ -20,6 +20,7 @@ import { getRun, getTest, getTestOrigin, listRuns } from './queries.ts';
 import { RepoError } from './repo.ts';
 import { RerunError, Reruns } from './reruns.ts';
 import { Rules, RulesError } from './rules.ts';
+import { SettingsError, TrustError, type Settings } from './settings.ts';
 import { Updater, UpdateError } from './updates.ts';
 import type { CronRange, TestSource } from '../shared/types.ts';
 
@@ -32,9 +33,9 @@ const samplesDir = join(root, 'samples');
 const MAX_PDF = 50 * 1024 ** 2;
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 
-export function createApp(store: Store, config: Config, deps: Deps & { updater?: Updater; reruns?: Reruns } = {}) {
+export function createApp(store: Store, config: Config, deps: Deps & { updater?: Updater; reruns?: Reruns; connections?: Connections; settings?: Settings } = {}) {
   const updater = deps.updater ?? new Updater({ current: '0.0.0', home: null, enabled: false });
-  const connections = new Connections(config, store, deps);
+  const connections = deps.connections ?? new Connections(config, store, deps);
   const rules = new Rules(config.rulesFile);
   const docs = new Docs(store);
   const reruns = deps.reruns ?? new Reruns(store, config.rerun);
@@ -53,7 +54,8 @@ export function createApp(store: Store, config: Config, deps: Deps & { updater?:
     c.header('Referrer-Policy', 'no-referrer');
   });
   app.onError((e, c) => {
-    if (e instanceof ImportError || e instanceof LinkError || e instanceof RulesError || e instanceof ApiDocError || e instanceof RerunError) return c.json({ error: e.message }, 422);
+    if (e instanceof TrustError) return c.json({ error: e.message, hosts: e.hosts }, 409);
+    if (e instanceof ImportError || e instanceof LinkError || e instanceof RulesError || e instanceof ApiDocError || e instanceof RerunError || e instanceof SettingsError) return c.json({ error: e.message }, 422);
     console.error(e);
     return c.json({ error: 'Something went wrong. The terminal running Proscenium has the details.' }, 500);
   });
@@ -71,6 +73,19 @@ export function createApp(store: Store, config: Config, deps: Deps & { updater?:
   app.delete('/api/runs/:id', async c => { await store.remove([c.req.param('id')]); return c.json({ ok: true }); });
   app.get('/api/tests/:id', c => { const test = getTest(store.db, Number(c.req.param('id')), rules.book()); return test ? c.json(test) : c.json({ error: 'This test doesn’t exist any more.' }, 404); });
   app.get('/api/doctor', async c => c.json(await runDoctor(config, connections, rules, deps)));
+
+  // Settings hold logins and say where they're sent, so other pages on this computer are kept out as well.
+  app.use('/api/settings/*', async (c, next) => {
+    const origin = c.req.header('origin'), site = c.req.header('sec-fetch-site');
+    if ((site && site !== 'same-origin' && site !== 'none') || (origin && URL.parse(origin)?.host !== c.req.header('host'))) return c.json({ error: 'Request refused.' }, 403);
+    c.header('Cache-Control', 'no-store');
+    await next();
+  });
+  const settings = () => { if (!deps.settings) throw new SettingsError('Settings can’t be changed here.'); return deps.settings; };
+  app.get('/api/settings', async c => c.json(await settings().view()));
+  app.put('/api/settings', async c => c.json(await settings().save(await c.req.json())));
+  app.post('/api/settings/use', async c => c.json(await settings().use()));
+
   app.get('/api/rules', c => c.json(rules.book().view));
   app.post('/api/rules/starter', async c => { await rules.createStarter(); return c.json(rules.book().view); });
 
@@ -208,7 +223,7 @@ export function createApp(store: Store, config: Config, deps: Deps & { updater?:
   app.get('/api/cron/:id/view', async c => {
     const dashboard = connections.dashboards().find(d => d.id === c.req.param('id'));
     if (!dashboard) return c.json({ error: 'This dashboard doesn’t exist any more.' }, 404);
-    if (!connections.datadog.ready) return c.json({ error: 'Datadog isn’t set up. Add DD_SITE, DD_API_KEY and DD_APP_KEY to .env, then restart Proscenium.' }, 422);
+    if (!connections.datadog.ready) return c.json({ error: 'Datadog isn’t set up. Add your site and keys in Settings.' }, 422);
     const range: CronRange = c.req.query('range') === '7d' ? '7d' : '24h';
     return c.json(await connections.datadog.view(dashboard, range, c.req.query('fresh') === '1'));
   });

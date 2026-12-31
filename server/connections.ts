@@ -93,7 +93,7 @@ export class Connections {
   private readable(url: string): AdoLink {
     const link = parseAdoLink(url);
     const { hostname } = new URL(link.url);
-    if (!this.ado.allowed(hostname)) throw new AdoError(`${hostname} isn’t an Azure DevOps address. For your own server, add the link to ADO_LINKS in .env instead.`);
+    if (!this.ado.allowed(hostname)) throw new AdoError(`${hostname} isn’t an Azure DevOps address. For your own server, add the link in Settings instead.`);
     return link;
   }
 
@@ -138,7 +138,7 @@ export class Connections {
 
   removeLink(id: string) {
     const found = this.links().find(l => l.id === id);
-    if (found?.origin === 'env') throw new AdoError('This link comes from .env, so remove it there.');
+    if (found?.origin === 'env') throw new AdoError('This link was added in Settings, so remove it there.');
     if (!found) return;
     this.store.db.prepare('DELETE FROM ado_links WHERE url = ?').run(found.url);
     for (const table of ['ado_seen', 'pipeline_names', 'run_links']) this.store.db.prepare(`DELETE FROM ${table} WHERE link = ?`).run(id);

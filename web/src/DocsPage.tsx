@@ -27,7 +27,7 @@ function Login({ doc }: { doc: ApiDoc }) {
   if (error) return <p className="error" role="alert">{error}</p>;
   if (!data) return null;
   const login = data.find(l => l.host && doc.hosts.includes(l.host));
-  if (!login) return <section className="login"><h3>Login</h3><p>{data.length ? `None of the logins in .env are for this system’s address. They’re for ${data.map(l => l.host ?? l.name).join(', ')}.` : <>If this system needs a certificate or a username and password, set <code>API_1_URL</code>, <code>API_1_CERT</code>, <code>API_1_USERNAME</code> and <code>API_1_PASSWORD</code> in <code>.env</code>, then restart Proscenium.</>}</p></section>;
+  if (!login) return <section className="login"><h3>Login</h3><p>{data.length ? `None of your saved logins are for this system’s address. They’re for ${data.map(l => l.host ?? l.name).join(', ')}.` : <>If this system needs a certificate or a username and password, add it under Systems you test in <a href="#/settings">Settings</a>.</>}</p></section>;
   const check = async () => {
     setBusy(true); setResult(null);
     try { setResult(await api(`/api/logins/${login.id}/check`, { method: 'POST' })); } catch (e) { setResult({ status: 'fail', detail: (e as Error).message }); } finally { setBusy(false); }

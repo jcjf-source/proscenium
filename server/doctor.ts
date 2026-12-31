@@ -1,14 +1,15 @@
+import { existsSync } from 'node:fs';
 import { access, constants, mkdir } from 'node:fs/promises';
 import { inspect } from './apis.ts';
 import { AdoError, networkReason, type Fetcher } from './ado.ts';
 import type { Connections, Deps } from './connections.ts';
-import { hasEnvFile, type Config } from './env.ts';
+import { envFile, type Config } from './env.ts';
 import { playwrightVersion } from './ingest.ts';
 import { allowedEnvironments, checkReruns } from './reruns.ts';
 import type { Rules } from './rules.ts';
 import type { Check } from '../shared/types.ts';
 
-const networkFix = 'Check the address in .env. Behind a proxy, set HTTPS_PROXY and NODE_USE_ENV_PROXY=1 in your shell before starting the app.';
+const networkFix = 'Check the address in Settings. Behind a proxy, set HTTPS_PROXY and NODE_USE_ENV_PROXY=1 in your shell before starting the app.';
 
 export async function runDoctor(config: Config, connections: Connections, rules: Rules, deps: Deps = {}): Promise<Check[]> {
   const [app, ado, repo, datadog, reruns] = await Promise.all([checkApp(config), checkAdo(connections), checkRepo(connections), checkDatadog(config, deps.fetch ?? fetch), checkReruns(config.rerun, allowedEnvironments(connections.store.db))]);
@@ -17,7 +18,7 @@ export async function runDoctor(config: Config, connections: Connections, rules:
 
 async function checkApp(config: Config): Promise<Check[]> {
   const checks: Check[] = [
-    { id: 'env', group: 'This app', label: '.env file', status: hasEnvFile ? 'ok' : 'warn', detail: hasEnvFile ? 'Loaded.' : 'Not found, so defaults are in use.', fix: hasEnvFile ? undefined : 'Copy .env.example to .env and restart the app.' },
+    { id: 'env', group: 'This app', label: '.env file', status: existsSync(envFile) ? 'ok' : 'warn', detail: existsSync(envFile) ? 'Loaded.' : 'Not found, so defaults are in use.', fix: existsSync(envFile) ? undefined : 'Choose Edit settings, and Proscenium makes the file for you.' },
     { id: 'playwright', group: 'This app', label: 'Blob report support', status: 'ok', detail: `Reads blob reports made by Playwright ${playwrightVersion} and earlier.` },
   ];
   try {
@@ -25,7 +26,7 @@ async function checkApp(config: Config): Promise<Check[]> {
     await access(config.dataDir, constants.W_OK);
     checks.push({ id: 'data', group: 'This app', label: 'Data folder', status: 'ok', detail: config.dataDir });
   } catch {
-    checks.push({ id: 'data', group: 'This app', label: 'Data folder', status: 'fail', detail: `Can’t write to ${config.dataDir}.`, fix: 'Set PROSCENIUM_DATA_DIR in .env to a folder you can write to.' });
+    checks.push({ id: 'data', group: 'This app', label: 'Data folder', status: 'fail', detail: `Can’t write to ${config.dataDir}.`, fix: 'Choose a data folder you can write to in Settings.' });
   }
   return checks;
 }
@@ -40,7 +41,7 @@ function checkRules(rules: Rules): Check[] {
 async function checkAdo(connections: Connections): Promise<Check[]> {
   const group = 'Azure DevOps';
   const sources = connections.sources();
-  if (!sources.length) return [{ id: 'ado', group, label: 'Links', status: 'off', detail: 'Not set up.', fix: 'Add links on the Pipelines page, or to ADO_LINKS in .env.' }];
+  if (!sources.length) return [{ id: 'ado', group, label: 'Links', status: 'off', detail: 'Not set up.', fix: 'Add links on the Pipelines page, or in Settings.' }];
   try { await connections.ado.authorization(); } catch (e) {
     return [{ id: 'ado-auth', group, label: 'Sign-in', status: 'fail', detail: (e as AdoError).message, fix: (e as AdoError).fix }];
   }
@@ -56,16 +57,16 @@ async function checkAdo(connections: Connections): Promise<Check[]> {
 
 async function checkRepo({ repo }: Connections): Promise<Check[]> {
   const base = { id: 'repo', group: 'Test repository', label: 'Repository' };
-  if (!repo) return [{ ...base, status: 'off', detail: 'Not set up.', fix: 'Set TEST_REPO in .env to a link or a folder.' }];
-  if ('problem' in repo) return [{ ...base, status: 'fail', detail: repo.problem, fix: 'Check TEST_REPO in .env.' }];
-  try { return [{ ...base, status: 'ok', detail: await repo.ok.check() }]; } catch (e) { return [{ ...base, status: 'fail', detail: (e as Error).message, fix: 'Check TEST_REPO in .env.' }]; }
+  if (!repo) return [{ ...base, status: 'off', detail: 'Not set up.', fix: 'Add a link or a folder in Settings.' }];
+  if ('problem' in repo) return [{ ...base, status: 'fail', detail: repo.problem, fix: 'Check the test repository in Settings.' }];
+  try { return [{ ...base, status: 'ok', detail: await repo.ok.check() }]; } catch (e) { return [{ ...base, status: 'fail', detail: (e as Error).message, fix: 'Check the test repository in Settings.' }]; }
 }
 
 async function checkDatadog({ datadog: dd }: Config, get: Fetcher): Promise<Check[]> {
   const group = 'Datadog';
-  if (!dd.site && !dd.apiKey && !dd.appKey) return [{ id: 'dd', group, label: 'Account', status: 'off', detail: 'Not set up.', fix: 'Set DD_SITE, DD_API_KEY and DD_APP_KEY in .env.' }];
+  if (!dd.site && !dd.apiKey && !dd.appKey) return [{ id: 'dd', group, label: 'Account', status: 'off', detail: 'Not set up.', fix: 'Add your site and keys in Settings.' }];
   const missing = Object.entries({ DD_SITE: dd.site, DD_API_KEY: dd.apiKey, DD_APP_KEY: dd.appKey }).filter(([, v]) => !v).map(([k]) => k);
-  if (missing.length) return [{ id: 'dd', group, label: 'Account', status: 'fail', detail: `Missing ${missing.join(' and ')}.`, fix: 'Add the missing values to .env.' }];
+  if (missing.length) return [{ id: 'dd', group, label: 'Account', status: 'fail', detail: `Missing ${missing.join(' and ')}.`, fix: 'Add what’s missing in Settings.' }];
   if (!/^[a-z0-9.-]+$/i.test(dd.site!)) return [{ id: 'dd', group, label: 'Account', status: 'fail', detail: 'DD_SITE should be a site name, not a URL.', fix: 'For example, datadoghq.eu' }];
 
   const base = `https://api.${dd.site}`;
@@ -83,7 +84,7 @@ async function checkDatadog({ datadog: dd }: Config, get: Fetcher): Promise<Chec
       body: JSON.stringify({ data: { type: 'search_request', attributes: { filter: { query, from: 'now-1d', to: 'now' }, page: { limit: 1 }, sort: '-timestamp' } } }),
     });
     if (spans.status === 401 || spans.status === 403) checks.push({ id: 'dd-traces', group, label: 'Traces', status: 'fail', detail: 'The application key can’t read traces.', fix: 'Give the key the apm_read scope.' });
-    else if (!spans.ok) checks.push({ id: 'dd-traces', group, label: 'Traces', status: 'fail', detail: `The trace search failed (HTTP ${spans.status}).`, fix: 'Check DD_ENV and DD_SERVICES in .env.' });
+    else if (!spans.ok) checks.push({ id: 'dd-traces', group, label: 'Traces', status: 'fail', detail: `The trace search failed (HTTP ${spans.status}).`, fix: 'Check the Datadog environment and services in Settings.' });
     else {
       const found = ((await spans.json()) as { data?: unknown[] }).data?.length ?? 0;
       checks.push(found

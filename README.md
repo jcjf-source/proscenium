@@ -26,7 +26,11 @@ The state of a pipeline comes from its newest finished build. Test counts, error
 
 ## Settings
 
-Copy `.env.example` to `.env`, next to `start.cmd`. Everything in it is optional. Real environment variables win over the file.
+Open **Connections** and choose **Edit settings**. Everything there is optional, and is used as soon as you save it, apart from the port and data folder, which need a restart.
+
+Settings are kept in a file called `.env`, next to `start.cmd`. Logins in it are plain text, so keep it private. The page never shows a saved login: you can only replace or remove it. If you save an address that would send a saved login somewhere new, it asks first.
+
+You can also edit the file yourself. `.env.example` lists every setting. Afterwards, choose **Use the changes** on the settings page, or restart. Your comments, and anything else in the file, are kept when the page changes it. Real environment variables win over the file.
 
 The **Connections** page checks the settings and connections. To check them from a terminal, run `node launcher.mjs doctor`.
 

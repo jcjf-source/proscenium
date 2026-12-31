@@ -269,6 +269,23 @@ export interface RerunResult {
   blockedBy: string | null;
   warnings: string[];
 }
+export interface SettingsView {
+  path: string; exists: boolean;
+  /** Changes whenever the file does. */
+  version: string;
+  /** Whether the file is different from what Proscenium is using. */
+  changed: boolean;
+  /** What has to finish before the settings are used. */
+  waiting: string | null;
+  /** Whether a saved setting needs Proscenium to be restarted. */
+  restart: boolean;
+  /** Settings that have a value. It's null when it's private. */
+  values: Record<string, string | null>;
+  /** Settings this computer sets itself, which win over the file. */
+  outside: string[];
+  /** Names of other things in the file. */
+  others: string[];
+}
 export interface RerunOption {
   id: string; name: string;
   /** What tells it apart from other ways to run on the same environment, such as the type of user. */

@@ -2,6 +2,12 @@
 
 The section for a version becomes its release notes, and is what people see in the app before they update. Keep it to plain bullet points.
 
+## 1.1.3
+
+- Change your settings inside Proscenium, with no need to edit the .env file by hand. Open Connections, then choose Edit settings
+- Settings are used as soon as you save them. Only the port and data folder need a restart
+- Saved logins are never shown on the page. You can replace or remove them
+
 ## 1.1.2
 
 - Reruns now work out the environment, type of user and config from the pipeline that ran the test, so there's usually nothing to set but the folder

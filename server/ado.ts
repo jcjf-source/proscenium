@@ -129,7 +129,7 @@ export class AdoClient {
     if (this.token && this.token.until > Date.now()) return this.token.value;
     const value = this.az(['account', 'get-access-token', '--resource', ADO_RESOURCE, '--query', 'accessToken', '-o', 'tsv']).then(r => {
       if (r.ok && r.out) return `Bearer ${r.out}`;
-      throw r.missing ? new AdoError('The Azure CLI isn’t installed.', 'Install it and run az login, or set ADO_PAT in .env.') : new AdoError('The Azure CLI couldn’t get a token.', 'Run az login, then try again.');
+      throw r.missing ? new AdoError('The Azure CLI isn’t installed.', 'Install it and run az login, or add an access token in Settings.') : new AdoError('The Azure CLI couldn’t get a token.', 'Run az login, then try again.');
     });
     // az tokens last about an hour. A failure isn't kept, so signing in takes effect straight away.
     this.token = { value, until: Date.now() + 30 * 60_000 };
@@ -141,7 +141,7 @@ export class AdoClient {
 
   private async request(url: string, accept: string, signal: AbortSignal, redirect: RequestRedirect) {
     const { protocol, hostname, host } = new URL(url);
-    if (!this.allowed(hostname) || (protocol !== 'https:' && hostname !== 'localhost' && hostname !== '127.0.0.1')) throw new AdoError(`${host} isn’t an Azure DevOps address this app is set up to use.`, 'For your own server, add its link to ADO_LINKS in .env.');
+    if (!this.allowed(hostname) || (protocol !== 'https:' && hostname !== 'localhost' && hostname !== '127.0.0.1')) throw new AdoError(`${host} isn’t an Azure DevOps address this app is set up to use.`, 'For your own server, add its link in Settings.');
     const authorization = await this.authorization();
     try {
       return await this.get(url, { headers: { authorization, accept }, redirect, signal });
@@ -355,7 +355,7 @@ export class AdoClient {
       try { return await use(staged, build, skipped ? [skipped] : []); } catch (e) { if (!isEmpty(e)) throw e; }
       for (const f of staged) await rm(f.path, { force: true });
     }
-    if (skipped) throw new AdoError(`No Playwright report was found. ${skipped}`, 'Raise the limit in .env, then restart Proscenium.');
+    if (skipped) throw new AdoError(`No Playwright report was found. ${skipped}`, 'Raise the limit in Settings, then import it again.');
     throw new AdoError(`None of this build’s ${all.length} artifacts contain a Playwright report.`, 'Publish the blob, HTML or JSON report as a pipeline artifact.');
   }
 }

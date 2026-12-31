@@ -72,7 +72,7 @@ export function CronPage({ id }: { id?: string }) {
   return (
     <main className="page">
       {data.dashboards.length > 0 && <nav className="cron-bar" aria-label="Cron dashboards">{data.dashboards.map(d => <a key={d.id} href={`#/cron/${d.id}`} aria-current={d.id === current?.id ? 'page' : undefined}>{d.name}</a>)}<button className="button quiet push" onClick={() => setEditing('new')}>New dashboard</button></nav>}
-      {!data.ready && <p className="note">Datadog isn’t set up yet. Add DD_SITE, DD_API_KEY and DD_APP_KEY to .env, then restart Proscenium.</p>}
+      {!data.ready && <p className="note">Datadog isn’t set up yet. Add your site and keys in <a href="#/settings">Settings</a>.</p>}
       {current ? data.ready && <Board key={`${current.id}${JSON.stringify(current.sources)}`} dashboard={current} onEdit={() => setEditing(current)} /> : <div className="blank">
         <header className="page-head" style={{ margin: 0 }}><h1>Cron jobs</h1><p>See which scheduled jobs are failing, late or have stopped running, using data already in Datadog. Nothing in Datadog is changed.</p></header>
         <div className="actions"><button className="button large" onClick={() => void showAll()}>Show all my cron jobs</button><button className="button quiet large" onClick={() => setEditing('new')}>Choose what to show</button></div>

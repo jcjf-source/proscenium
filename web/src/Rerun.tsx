@@ -28,13 +28,9 @@ function Result({ result: r, failedOn }: { result: RerunResult; failedOn?: strin
 
 function Setup({ view }: { view: View }) {
   const host = view.failedAt[0];
-  const names = view.reads.length ? view.reads : ['BASE_URL'];
   return <details className="rerun-setup"><summary>Rerun this test on this PC</summary>
     <p>{view.setup}</p>
-    {view.environments.length === 0 && <>
-      <p>{view.reads.length ? `Your Playwright config reads ${view.reads.join(', ')}. ` : ''}Add something like this to <code>.env</code>, with the values for that environment, then restart Proscenium:</p>
-      <pre>{[!view.folder && 'RERUN_FOLDER=C:\\path\\to\\your\\tests', 'RERUN_1_NAME=Test', `RERUN_1_URL=${host ? `https://${host}` : 'https://test.example.com'}`, ...names.map(n => `RERUN_1_SET_${n}=`)].filter(Boolean).join('\n')}</pre>
-    </>}
+    {view.environments.length === 0 && <p><a href="#/settings">Open Settings</a>{!view.folder ? ' and fill in the folder to rerun tests from.' : <> and list environments by hand.{host && ` This test failed on ${host}.`}{view.reads.length > 0 && ` Your Playwright config reads ${view.reads.join(', ')}.`}</>}</p>}
   </details>;
 }
 
@@ -103,10 +99,10 @@ export function Rerun({ testId }: { testId: number }) {
           <button className="button" disabled={!choice || !!running}>Rerun this test</button>
         </form>}
         {choice && choice.uses.length > 0 && <p className="faint">Runs with {choice.uses.map((u, i) => <span key={u.name}>{i > 0 && ', '}<code>{u.name}{u.value !== null && `=${u.value}`}</code></span>)}, from {sources[found!.source]}.</p>}
-        {choice && choice.missing.length > 0 && <p className="note">The pipeline also sets {choice.missing.join(', ')}, but Proscenium can’t see the value. If your tests need it, add <code>RERUN_SET_{choice.missing[0]}=</code> to .env.</p>}
+        {choice && choice.missing.length > 0 && <p className="note">The pipeline also sets {choice.missing.join(', ')}, but Proscenium can’t see the value. If your tests need it, add {choice.missing.length === 1 ? 'it' : 'them'} as extra variables for reruns in <a href="#/settings">Settings</a>.</p>}
         {running && <p className="faint">Another test is being rerun. This one can start when it finishes.</p>}
         {blocked && <p className="note">This test failed on {blocked.name}, where reruns aren’t allowed yet. Tick it below to run the test there.</p>}
-        {!failedIn && !blocked && environments.length > 0 && <p className="note">{found?.failedIn ? `This test failed on ${found.failedIn}. The pipeline runs it there in more than one way, so choose one.` : failedAt.length && !found ? `This test failed against ${failedAt[0]}, which isn’t one of your environments in .env. Add it there to rerun the test in the same place.` : 'Proscenium can’t tell which environment this test failed in, so choose one.'}</p>}
+        {!failedIn && !blocked && environments.length > 0 && <p className="note">{found?.failedIn ? `This test failed on ${found.failedIn}. The pipeline runs it there in more than one way, so choose one.` : failedAt.length && !found ? `This test failed against ${failedAt[0]}, which isn’t one of the environments in Settings. Add it there to rerun the test in the same place.` : 'Proscenium can’t tell which environment this test failed in, so choose one.'}</p>}
         {failedIn && choice && choice !== failedIn && <p className="note">This test failed on {label(failedIn)}. You’re about to run it on {label(choice)}.</p>}
         {code?.failedOn && <p className="note">Your copy of the tests is at a different version ({code.revision}) from the one that failed ({code.failedOn}).</p>}
         {found && <Allowed found={found} onChange={allow} />}

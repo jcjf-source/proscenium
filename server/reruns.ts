@@ -58,7 +58,7 @@ async function findConfigs(root: string): Promise<string[]> {
   };
   const usual = await look(root, 2, /^playwright\.config\.[cm]?[jt]s$/);
   const configs = usual.length ? usual : await look(root, 2, /^playwright.*\.config\.[cm]?[jt]s$|^playwright\.config\..+\.[cm]?[jt]s$/);
-  if (!configs.length) throw new RerunError(`There’s no Playwright config file in ${root}. Set RERUN_FOLDER in .env to the folder that has it.`);
+  if (!configs.length) throw new RerunError(`There’s no Playwright config file in ${root}. Choose the folder that has it in Settings.`);
   return configs;
 }
 
@@ -70,7 +70,7 @@ function pickConfig(root: string, configs: string[], wanted: string | null): str
       ?? configs.find(c => basename(c) === basename(wanted.replaceAll('\\', '/')));
     if (hit) return hit;
   }
-  if (configs.length > 1) throw new RerunError(`${root} has ${configs.length} Playwright config files. Set RERUN_FOLDER in .env to the folder of the one to use.`);
+  if (configs.length > 1) throw new RerunError(`${root} has ${configs.length} Playwright config files. In Settings, choose the folder of the one to use.`);
   return configs[0];
 }
 
@@ -206,7 +206,7 @@ export class Reruns {
       status: 'ok' as const, folder: root, failedAt, chosen: this.match(failedAt)?.id ?? null, environments: environments.map(({ id, name, hosts }): RerunOption => ({ id, name, variant: null, hosts, uses: [], missing: [] })),
       found: null, reads: [] as string[], code: null, running, problem: this.problems.get(id) ?? null, results: this.results(test), setup: null,
     };
-    if (!root) return { ...base, setup: 'Set RERUN_FOLDER in .env to the folder with your Playwright tests.' };
+    if (!root) return { ...base, setup: 'Proscenium needs to know where your copy of the tests is.' };
     try {
       const configs = await findConfigs(root);
       const ways = await this.ways(test, root, configs, failedAt);
@@ -218,7 +218,7 @@ export class Reruns {
       }));
       const failedIn = ways.failedIn && options.filter(o => o.name === ways.failedIn);
       const found: Extract<RerunView, { status: 'ok' }>['found'] = usable.length ? { environments: names.map(name => ({ name, allowed: allowed.includes(name.toLowerCase()), live: /^(?:prod|production|live|prd)$|(?:^|[-_])(?:prod|live|prd)(?:$|[-_])/i.test(name) })), failedIn: ways.failedIn, source: ways.source } : null;
-      const setup = environments.length || found ? null : 'Proscenium couldn’t tell how your Playwright config chooses an environment, so list the ones to use in .env.';
+      const setup = environments.length || found ? null : 'Proscenium couldn’t tell how your Playwright config chooses an environment, so you’ll need to list the ones to use.';
       const project = await locate(configs.length === 1 || usable.length ? pickConfig(root, configs, usable.find(w => w.config)?.config ?? null) : pickConfig(root, configs, null));
       const head = await git(project.folder, 'rev-parse', 'HEAD');
       const branch = head && await git(project.folder, 'rev-parse', '--abbrev-ref', 'HEAD');
@@ -242,7 +242,7 @@ export class Reruns {
     const listed = this.config.environments.find(e => e.id === environmentId);
     if (listed) {
       const { id, name, hosts, set } = listed;
-      const check = (used: string[]) => (hosts.length && !used.some(h => hosts.includes(h)) ? `This ran against ${used[0]}, not ${name} (${hosts.join(', ')}). Check that your Playwright config uses the RERUN_${id}_SET_ values in .env.` : null);
+      const check = (used: string[]) => (hosts.length && !used.some(h => hosts.includes(h)) ? `This ran against ${used[0]}, not ${name} (${hosts.join(', ')}). Check that your Playwright config uses the variables set for it in Settings.` : null);
       return { name, set, project: await locate(pickConfig(root, configs, null)), testProject: test.project, hosts, check };
     }
     const failedAt = await this.failedAt(test);
@@ -278,7 +278,7 @@ export class Reruns {
   async start(id: number, environmentId: string, headed: boolean): Promise<void> {
     const test = this.find(id);
     if (!test || test.rerun_of !== null) throw new RerunError('This test can’t be rerun.');
-    if (!this.config.folder) throw new RerunError('Set RERUN_FOLDER in .env first.');
+    if (!this.config.folder) throw new RerunError('Choose the folder to rerun tests from in Settings first.');
     if (this.job) throw new RerunError('Another test is being rerun. Wait for it to finish, or stop it.');
     const job: Job = { testId: id, environment: '', startedAt: Date.now(), child: null, lines: [], stopped: false };
     this.job = job;
@@ -297,6 +297,8 @@ export class Reruns {
     this.job.stopped = true;
     stop(this.job);
   }
+
+  get busy() { return this.job !== null; }
 
   /** For when Proscenium closes. */
   close() { if (this.job) { this.job.stopped = true; stop(this.job); } }
@@ -364,14 +366,14 @@ async function hostsUsed(output: string): Promise<string[]> {
 
 export async function checkReruns({ folder, environments }: RerunConfig, allowed: string[] = []): Promise<Check[]> {
   const base = { id: 'reruns', group: 'Test repository', label: 'Reruns on this PC' };
-  if (!folder && !environments.length) return [{ ...base, status: 'off', detail: 'Not set up.', fix: 'Set RERUN_FOLDER in .env.' }];
-  if (!folder) return [{ ...base, status: 'fail', detail: 'There’s no folder to run tests from.', fix: 'Set RERUN_FOLDER in .env.' }];
+  if (!folder && !environments.length) return [{ ...base, status: 'off', detail: 'Not set up.', fix: 'Choose the folder to rerun tests from in Settings.' }];
+  if (!folder) return [{ ...base, status: 'fail', detail: 'There’s no folder to run tests from.', fix: 'Choose the folder to rerun tests from in Settings.' }];
   try {
     const configs = await findConfigs(folder);
     if (!environments.length) {
       const { version } = await locate(configs[0]);
       const { names, chooses } = await findWays({ root: folder, configs, build: null, hosts: [], project: '' });
-      if (!names.length || !chooses) return [{ ...base, status: 'warn', detail: 'Proscenium couldn’t tell how your Playwright config chooses an environment.', fix: 'Set RERUN_1_NAME, RERUN_1_URL and the variables your tests need in .env.' }];
+      if (!names.length || !chooses) return [{ ...base, status: 'warn', detail: 'Proscenium couldn’t tell how your Playwright config chooses an environment.', fix: 'List your environments, and the variables your tests need, in Settings.' }];
       const on = names.filter(n => allowed.includes(n.toLowerCase()));
       return [on.length ? { ...base, status: 'ok', detail: `Playwright ${version} in ${dirname(configs[0])}, allowed on ${on.join(', ')}.` } : { ...base, status: 'warn', detail: `Found ${names.join(', ')}, but reruns aren’t allowed on any of them yet.`, fix: 'Open a failing test and choose where reruns are allowed.' }];
     }

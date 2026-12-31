@@ -3,8 +3,8 @@ import { useCallback, useEffect, useState } from 'react';
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try { res = await fetch(path, init); } catch { throw new Error('Proscenium isn’t responding. Check that it’s still running in your terminal.'); }
-  const body = await res.json().catch(() => null) as (T & { error?: string }) | null;
-  if (!res.ok || !body) throw new Error(body?.error ?? `The request failed (HTTP ${res.status}).`);
+  const body = await res.json().catch(() => null) as (T & { error?: string; hosts?: string[] }) | null;
+  if (!res.ok || !body) throw Object.assign(new Error(body?.error ?? `The request failed (HTTP ${res.status}).`), { hosts: body?.hosts });
   return body;
 }
 

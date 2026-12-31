@@ -89,7 +89,7 @@ function Cron({ tile }: Shared) {
   const { data: setup } = useApi<{ ready: boolean; dashboards: CronDashboard[] }>('/api/cron');
   if (!setup) return <State error={null} />;
   const board = setup.dashboards.find(d => d.id === tile.cron) ?? setup.dashboards[0];
-  if (!setup.ready) return <Quiet>Datadog isn’t set up yet. Add DD_SITE, DD_API_KEY and DD_APP_KEY to .env.</Quiet>;
+  if (!setup.ready) return <Quiet>Datadog isn’t set up yet. Add your site and keys in <a href="#/settings">Settings</a>.</Quiet>;
   if (!board) return <Quiet>There are no cron dashboards yet. <a href="#/cron">Make one</a></Quiet>;
   return <CronBoard key={board.id} board={board} />;
 }
