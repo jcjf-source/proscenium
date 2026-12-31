@@ -73,7 +73,7 @@ function around(folder: string, files: string[]): string {
 export class Suite {
   private readonly reruns: Reruns; private readonly store: Store; private readonly docs: Docs;
   private read: Read | null = null;
-  private job: { asking: boolean; done: number; total: number } | null = null;
+  private job: { asking: boolean; done: number; total: number; since: number } | null = null;
   private problem: string | null = null;
   private stopped = false;
   private running = new Set<ChildProcess>();
@@ -99,7 +99,7 @@ export class Suite {
   async view(fresh = false): Promise<SuiteScan> {
     if (this.job) return { status: 'scanning', ...this.job };
     if (this.problem) { const message = this.problem; this.problem = null; throw new Error(message); }
-    const job = this.job = { asking: true, done: 0, total: 0 };
+    const job = this.job = { asking: true, done: 0, total: 0, since: Date.now() };
     try {
       const layout = await this.reruns.layout(this.choice());
       if (!fresh && this.read && this.read.stamp === await this.stamp(layout, this.read.watch)) { const read = this.read; this.job = null; return { ...await this.compare(read), ...this.described(layout) }; }

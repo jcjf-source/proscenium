@@ -55,7 +55,8 @@ export class Addresses {
 
   /** Which environment some addresses belong to, going by what's already been worked out. Starts working out the rest. */
   private recognise(hosts: string[], places: Place[]): { name: string | null; looking: boolean } {
-    if (!hosts.length || !places.length || places.length > 12) return { name: null, looking: false };
+    // When projects choose the environment, their names have already been looked at.
+    if (!hosts.length || !places.length || places.length > 12 || places.some(p => p.projects)) return { name: null, looking: false };
     for (const p of places) this.ask(p).catch(() => {});
     const mine = [...this.answers.values()].filter(e => places.some(p => p.environment === e.environment));
     const fits = new Set(mine.filter(e => e.done?.projects.some(p => p.baseURL && hosts.includes(URL.parse(p.baseURL)?.host ?? ''))).map(e => e.environment));
@@ -118,7 +119,7 @@ export class Addresses {
     const seen = new Map<string, AddressBook['environments'][number] & { variants: number }>();
     for (const [i, place] of places.entries()) {
       const answer = answers[i], follower = await this.follower(place.project, place.set, answer);
-      const names = answer.projects.length ? answer.projects.map(p => p.name) : [''];
+      const mine = answer.projects.map(p => p.name).filter(n => !place.projects || place.projects.includes(n)), names = mine.length ? mine : [''];
       const projects = names.map(name => ({ name, base: this.base(follower, name, answer)?.address ?? null }));
       const others = new Map<string, { address: Address; tests: number }>(), notes = new Set<string>();
       if (!answer.problem) {

@@ -1,5 +1,6 @@
 import type { Address, AddressPart, TestAddresses } from '../../shared/types.ts';
 import { plural } from './api.ts';
+import { Squares } from './Working.tsx';
 
 const words = (p: AddressPart) => (p.kind === 'hidden' ? 'hidden' : p.kind === 'unknown' ? `{${p.name}}` : p.text);
 const place = (file: string | null, line: number | null) => (file ? `${file}${line ? `, line ${line}` : ''}` : null);
@@ -39,7 +40,7 @@ const list = (hosts: string[]) => (hosts.length < 2 ? hosts.join() : `${hosts.sl
 /** Where a test should go in the chosen environment, and where it went. */
 export function TestAddressList({ data, error }: { data: TestAddresses | null; error: string | null }) {
   if (error) return <p className="error">{error}</p>;
-  if (!data) return <p className="faint" role="status">Working out which addresses this test uses…</p>;
+  if (!data) return <p className="faint waiting" role="status"><Squares />Working out which addresses this test uses…</p>;
   if (data.problem) return null;
   const { base, opens, used, verdict, notes } = data;
   const all = [...(base ? [base] : []), ...opens], expected = [...new Set(all.map(a => a.host).filter(h => h !== null))];

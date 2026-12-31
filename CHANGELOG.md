@@ -2,6 +2,15 @@
 
 The section for a version becomes its release notes, and is what people see in the app before they update. Keep it to plain bullet points.
 
+## 1.4.2
+
+- Reruns find your environments in more kinds of project: ones chosen by Playwright project, such as uat-adviser, ones with a settings file each, and ones read through your own helpers. Proscenium now asks Playwright when your code alone isn't enough
+- If it still can't tell how your tests choose an environment, it asks you one question instead of making you list them all in Settings
+- While your tests are being scanned, the page now shows that it's working, how far it has got and how long it has taken. Environments does the same
+- When there's a new version, an Update button stays at the top of the menu, even after choosing Not now
+- The menu shows which version you have, and you can check for a newer one there
+- Fixed: short pages had gaps around the heading on phones
+
 ## 1.4.1
 
 - New Services page, which looks through Datadog for services with errors in their logs, failed traces or alerting monitors, and puts the ones getting worse first. Open one to see what its errors say and where they happened

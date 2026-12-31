@@ -5,12 +5,14 @@ import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { parseEnv } from 'node:util';
 import { ImportError } from './archive.ts';
 import { editorEnv } from './ask.ts';
-import { filesIn, findWays, hides, named, repoTop, type BuildRun, type Way, type Ways } from './environments.ts';
+import { canChoose, filesIn, findWays, hides, named, renamed, repoTop, type BuildRun, type Told, type Way, type Ways } from './environments.ts';
 import { closest, findListed, type Wanted } from './find.ts';
 import type { Store } from './ingest.ts';
+import { learn, learning } from './learn.ts';
 import { parseRepo, splitList } from './links.ts';
 import { listTests } from './listing.ts';
 import { redact, stripAnsi } from './text.ts';
@@ -106,7 +108,7 @@ export async function privateValues(root: string, environment: string): Promise<
 }
 
 /** Somewhere tests can go: an environment, and how to choose it. */
-export interface Place { environment: string; variant: string | null; set: Record<string, string>; project: Project; testProject: string }
+export interface Place { environment: string; variant: string | null; set: Record<string, string>; project: Project; testProject: string; /** Only these projects belong to it, when it's chosen by project. */ projects?: string[] }
 
 /** `run` is what the config may be loaded with. `set` is for reading the code, which runs nothing, so it can be a guess. */
 export interface Layout { root: string; config: string; configs: string[]; configName: string; environment: { id: string; name: string } | null; environments: { id: string; name: string }[]; run: Record<string, string>; set: Record<string, string>; names: string[] }
@@ -141,6 +143,12 @@ export function stopTree(child: ChildProcess) {
 export function allowedEnvironments(db: Store['db']): string[] {
   const row = db.prepare("SELECT value FROM settings WHERE key = 'rerun_environments'").get() as Row | undefined;
   try { const names: unknown = JSON.parse(row?.value ?? '[]'); return Array.isArray(names) ? names.filter((n): n is string => typeof n === 'string') : []; } catch { return []; }
+}
+
+/** How the user said environments are chosen, if they were asked. */
+export function toldEnvironments(db: Store['db']): Told | null {
+  const row = db.prepare("SELECT value FROM settings WHERE key = 'rerun_choice'").get() as Row | undefined;
+  try { return row ? JSON.parse(row.value) as Told : null; } catch { return null; }
 }
 
 /** Runs one failing test again, from the user's own checkout, against an environment they've listed. */
@@ -193,7 +201,7 @@ export class Reruns {
     // The page asks every second while a test runs.
     if (kept && Date.now() - kept.at < 30_000) return kept.ways;
     const url = (this.store.db.prepare('SELECT source_url FROM runs WHERE id = ?').get(test.run_id) as Row | undefined)?.source_url ?? null;
-    const ways = this.builds(url).then(build => findWays({ root, configs, build, hosts, project: test.project }));
+    const ways = this.builds(url).then(build => this.look({ root, configs, build, hosts, project: test.project }));
     this.known.set(key, { at: Date.now(), ways });
     ways.catch(() => this.known.delete(key));
     if (this.known.size > 50) this.known.delete(this.known.keys().next().value!);
@@ -209,6 +217,16 @@ export class Reruns {
     const others = this.allowed().filter(a => !seen.some(n => n.toLowerCase() === a));
     this.store.db.prepare("INSERT INTO settings (key, value) VALUES ('rerun_environments', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify([...new Set([...others, ...names.map(n => n.toLowerCase())])]));
   }
+  /** Remembers which variable chooses the environment, and what the environments are. Null forgets it. */
+  tell(told: { variable?: unknown; names?: unknown } | null) {
+    this.known.clear();
+    if (!told) { this.store.db.prepare("DELETE FROM settings WHERE key = 'rerun_choice'").run(); return; }
+    const { variable, names } = told;
+    if (variable !== null && (typeof variable !== 'string' || !/^[A-Za-z_]\w{0,80}$/.test(variable) || !canChoose(variable))) throw new RerunError('Choose the variable your tests read.');
+    if (!Array.isArray(names) || !names.length || names.length > 50 || !names.every(n => typeof n === 'string' && /^[\w-]{1,40}$/.test(n))) throw new RerunError('List your environments’ names, with commas between them. Names can have letters, numbers, dashes and underscores.');
+    this.store.db.prepare("INSERT INTO settings (key, value) VALUES ('rerun_choice', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify({ variable, names: [...new Map(names.map(n => [n.toLowerCase(), n])).values()] } satisfies Told));
+  }
+  private look(input: Pick<Parameters<typeof findWays>[0], 'root' | 'configs' | 'build' | 'hosts' | 'project'>) { return findWays({ ...input, told: toldEnvironments(this.store.db), learn: config => learn(config, this.config) }); }
   private listed(name: string) { return this.config.environments.some(e => e.name.toLowerCase() === name.toLowerCase()); }
 
   async view(id: number): Promise<RerunView | null> {
@@ -220,23 +238,25 @@ export class Reruns {
     const failedAt = await this.failedAt(test);
     const running = this.job && { testId: this.job.testId, environment: this.job.environment, startedAt: this.job.startedAt, lines: this.job.lines.slice(-12) };
     const base = {
-      status: 'ok' as const, folder: root, failedAt, chosen: this.match(failedAt)?.id ?? null, environments: environments.map(({ id, name, hosts }): RerunOption => ({ id, name, variant: null, hosts, uses: [], missing: [] })),
-      found: null, looking: false, reads: [] as string[], code: null, running, problem: this.problems.get(id) ?? null, results: this.results(test), setup: null,
+      status: 'ok' as const, folder: root, failedAt, chosen: this.match(failedAt)?.id ?? null, environments: environments.map(({ id, name, hosts }): RerunOption => ({ id, name, variant: null, hosts, uses: [], missing: [], project: null })),
+      found: null, looking: false, hints: { names: [] as string[], variables: [] as string[], problem: null as string | null }, reads: [] as string[], code: null, running, problem: this.problems.get(id) ?? null, results: this.results(test), setup: null,
     };
     if (!root) return { ...base, setup: 'Proscenium needs to know where your copy of the tests is.' };
     try {
       const configs = await findConfigs(root);
-      const ways = await this.ways(test, root, configs, failedAt);
+      // The config may have to be loaded, which can take a while, so the page asks again.
+      const ways = await Promise.race([this.ways(test, root, configs, failedAt), sleep(2500, null)]);
+      if (!ways) return { ...base, looking: true };
       const allowed = this.allowed();
       const names = ways.names.filter(n => !this.listed(n));
       const usable = ways.chooses ? ways.ways.filter(w => names.includes(w.environment)) : [];
       const options = usable.filter(w => allowed.includes(w.environment.toLowerCase())).map((w): RerunOption => ({
-        id: wayId(w), name: w.environment, variant: w.variant, hosts: [], missing: w.missing.filter(m => !always[m]), uses: Object.entries(w.set).map(([name, value]) => ({ name, value: hides(name) ? null : value })),
+        id: wayId(w), name: w.environment, variant: w.variant, hosts: [], missing: w.missing.filter(m => !always[m]), uses: Object.entries(w.set).map(([name, value]) => ({ name, value: hides(name) ? null : value })), project: w.project || null,
       }));
       const known = ways.failedIn ? { name: ways.failedIn, looking: false } : this.recognise(failedAt, await this.placesOf(usable, root, configs).catch(() => []));
       const failedIn = known.name && options.filter(o => o.name === known.name);
       const found: Extract<RerunView, { status: 'ok' }>['found'] = usable.length ? { environments: names.map(name => ({ name, allowed: allowed.includes(name.toLowerCase()), live: /^(?:prod|production|live|prd)$|(?:^|[-_])(?:prod|live|prd)(?:$|[-_])/i.test(name) })), failedIn: known.name, source: ways.source } : null;
-      const setup = environments.length || found ? null : 'Proscenium couldn’t tell how your Playwright config chooses an environment, so you’ll need to list the ones to use.';
+      const setup = environments.length || found ? null : 'Proscenium couldn’t tell how your tests choose an environment. Answer this once and it can do the rest.';
       const project = await locate(configs.length === 1 || usable.length ? pickConfig(root, configs, usable.find(w => w.config)?.config ?? null) : pickConfig(root, configs, null));
       const head = await git(project.folder, 'rev-parse', 'HEAD');
       const branch = head && await git(project.folder, 'rev-parse', '--abbrev-ref', 'HEAD');
@@ -244,7 +264,7 @@ export class Reruns {
       // The run's commit may belong to the app's repo instead, in which case there's nothing to compare.
       const then = head && /^[0-9a-f]{7,64}$/i.test(test.commit_sha ?? '') ? await git(project.folder, 'rev-parse', '--verify', '--quiet', `${test.commit_sha}^{commit}`) : null;
       return {
-        ...base, folder: project.folder, reads: ways.reads.slice(0, 12), setup, found, looking: known.looking, environments: [...base.environments, ...options], chosen: base.chosen ?? (failedIn && failedIn.length === 1 ? failedIn[0].id : null),
+        ...base, folder: project.folder, reads: ways.reads.slice(0, 12), hints: { names: ways.names, variables: ways.reads.filter(canChoose).slice(0, 60), problem: ways.problem ?? null }, setup, found, looking: known.looking, environments: [...base.environments, ...options], chosen: base.chosen ?? (failedIn && failedIn.length === 1 ? failedIn[0].id : null),
         code: head ? { branch: branch === 'HEAD' ? null : branch, revision: head.slice(0, 8), changed, failedOn: then && then !== head ? then.slice(0, 8) : null } : null,
       };
     } catch (e) {
@@ -268,7 +288,7 @@ export class Reruns {
     const way = ways.ways.find(w => wayId(w) === environmentId);
     if (!way || !ways.chooses || this.listed(way.environment) || !this.allowed().includes(way.environment.toLowerCase())) throw new RerunError('Choose an environment to rerun it against.');
     const { environment: name, set, variant } = way, was = ways.failedIn;
-    const testProject = projectFor(test.project, ways, name);
+    const testProject = way.project ?? projectFor(test.project, ways, name);
     const check = (used: string[]) => {
       const others = [...new Set(used.flatMap(h => named(h, ways.names)))];
       const wrong = others.length ? !others.includes(name) : was !== null && was !== name && used.some(h => failedAt.includes(h));
@@ -335,12 +355,12 @@ export class Reruns {
     const failedIn = ways.failedIn ?? this.recognise(failedAt, await this.placesOf(usable, root, configs)).name;
     return {
       test: plain, failedAt, allowed: !!way && this.allowed().includes(way.environment.toLowerCase()), failedHere: !!way && way.environment === failedIn,
-      place: { environment: way?.environment ?? '', variant: way?.variant ?? null, set: way?.set ?? {}, project: await locate(pickConfig(root, configs, way?.config ?? null)), testProject: way ? projectFor(test.project, ways, way.environment) : String(test.project) } satisfies Place,
+      place: { environment: way?.environment ?? '', variant: way?.variant ?? null, set: way?.set ?? {}, project: await locate(pickConfig(root, configs, way?.config ?? null)), testProject: way ? way.project ?? projectFor(test.project, ways, way.environment) : String(test.project), projects: way?.projects } satisfies Place,
     };
   }
   private async placesOf(ways: Way[], root: string, configs: string[]): Promise<Place[]> {
     const allowed = this.allowed();
-    return Promise.all(ways.filter(w => allowed.includes(w.environment.toLowerCase())).map(async w => ({ environment: w.environment, variant: w.variant, set: w.set, project: await locate(pickConfig(root, configs, w.config)), testProject: '' })));
+    return Promise.all(ways.filter(w => allowed.includes(w.environment.toLowerCase())).map(async w => ({ environment: w.environment, variant: w.variant, set: w.set, project: await locate(pickConfig(root, configs, w.config)), testProject: '', projects: w.projects })));
   }
   /** How the tests are set up, for listing them and reading their code. `choice` is what the user picked, if anything. */
   async layout(choice: { config: string | null; environment: string | null }): Promise<Layout> {
@@ -350,7 +370,9 @@ export class Reruns {
     const configs = await everyConfig(root);
     if (!configs.length) throw new RerunError(`There’s no Playwright config file in ${root}. Choose the folder that has it in Settings.`);
     const name = (path: string) => relative(root, path).split(sep).join('/');
-    const ways = await findWays({ root, configs, build: null, hosts: [], project: '' }), allowed = this.allowed(), usable = ways.chooses ? ways.ways.filter(w => !this.listed(w.environment)) : [];
+    const ways = await this.look({ root, configs, build: null, hosts: [], project: '' }), allowed = this.allowed();
+    // When projects choose the environment, every one of them is listed at once, so there's nothing to pick.
+    const usable = ways.chooses ? ways.ways.filter(w => !w.projects && !this.listed(w.environment)) : [];
     const options = [
       ...this.config.environments.map(e => ({ id: e.id, name: e.name, set: e.set, config: null as string | null, allowed: true })),
       ...usable.map(w => ({ id: wayId(w), name: `${w.environment}${w.variant ? ` (${w.variant})` : ''}`, set: w.set, config: w.config, allowed: allowed.includes(w.environment.toLowerCase()) })),
@@ -372,7 +394,7 @@ export class Reruns {
     const configs = await findConfigs(root);
     const listed = await Promise.all(this.config.environments.map(async e => ({ environment: e.name, variant: null, set: e.set, project: await locate(pickConfig(root, configs, null)), testProject: '' })));
     const url = (this.store.db.prepare('SELECT source_url FROM runs WHERE source_url IS NOT NULL AND is_sample = 0 ORDER BY started_at DESC LIMIT 1').get() as Row | undefined)?.source_url ?? null;
-    const ways = await findWays({ root, configs, build: await this.builds(url), hosts: [], project: '' });
+    const ways = await this.look({ root, configs, build: await this.builds(url), hosts: [], project: '' });
     const names = ways.names.filter(n => !this.listed(n)), allowed = this.allowed();
     return { places: [...listed, ...await this.placesOf(ways.chooses ? ways.ways.filter(w => names.includes(w.environment)) : [], root, configs)], waiting: ways.chooses ? names.filter(n => !allowed.includes(n.toLowerCase())) : [] };
   }
@@ -380,7 +402,7 @@ export class Reruns {
   get busy() { return this.job !== null; }
 
   /** For when Proscenium closes. */
-  close() { for (const c of this.closing) c(); if (this.job) { this.job.stopped = true; stop(this.job); } }
+  close() { for (const c of this.closing) c(); for (const child of learning) stopTree(child); if (this.job) { this.job.stopped = true; stop(this.job); } }
 
   /**
    * Asks the project's own Playwright where the test is, the way the Test suite page does. That runs no tests.
@@ -466,9 +488,9 @@ export class Reruns {
 /** Projects are sometimes named after the environment too, so the name changes with it. */
 function projectFor(project: string, ways: Ways, name: string): string {
   const was = ways.failedIn;
-  return was && was !== name && named(project, ways.names).includes(was) ? project.replace(new RegExp(`(^|[^a-z0-9])${was}(?=[^a-z0-9]|$)`, 'i'), (_: string, before: string) => before + name) : project;
+  return was && was !== name && named(project, ways.names).includes(was) ? renamed(project, was, name) : project;
 }
-const wayId = (w: Way) => `found-${createHash('sha1').update(JSON.stringify([w.environment, Object.entries(w.set).sort(), w.config])).digest('hex').slice(0, 10)}`;
+const wayId = (w: Way) => `found-${createHash('sha1').update(JSON.stringify([w.environment, Object.entries(w.set).sort(), w.config, ...(w.projects ? ['project'] : [])])).digest('hex').slice(0, 10)}`;
 
 export const clean = (line: string, secrets: string[]) => secrets.reduce((text, s) => text.replaceAll(s, '[hidden]'), redact(stripAnsi(line))).slice(0, 500);
 
@@ -477,7 +499,8 @@ async function hostsUsed(output: string): Promise<string[]> {
   return [...new Set((await Promise.all(files.map(f => traceHosts(join(output, f)).catch(() => [])))).flat())];
 }
 
-export async function checkReruns({ folder, environments }: RerunConfig, allowed: string[] = []): Promise<Check[]> {
+export async function checkReruns(config: RerunConfig, allowed: string[] = [], told: Told | null = null): Promise<Check[]> {
+  const { folder, environments } = config;
   const base = { id: 'reruns', group: 'Test repository', label: 'Reruns on this PC' };
   if (!folder && !environments.length) return [{ ...base, status: 'off', detail: 'Not set up.', fix: 'Choose the folder to rerun tests from in Settings.' }];
   if (!folder) return [{ ...base, status: 'fail', detail: 'There’s no folder to run tests from.', fix: 'Choose the folder to rerun tests from in Settings.' }];
@@ -485,8 +508,8 @@ export async function checkReruns({ folder, environments }: RerunConfig, allowed
     const configs = await findConfigs(folder);
     if (!environments.length) {
       const { version } = await locate(configs[0]);
-      const { names, chooses } = await findWays({ root: folder, configs, build: null, hosts: [], project: '' });
-      if (!names.length || !chooses) return [{ ...base, status: 'warn', detail: 'Proscenium couldn’t tell how your Playwright config chooses an environment.', fix: 'List your environments, and the variables your tests need, in Settings.' }];
+      const { names, chooses } = await findWays({ root: folder, configs, build: null, hosts: [], project: '', told, learn: path => learn(path, config) });
+      if (!names.length || !chooses) return [{ ...base, status: 'warn', detail: 'Proscenium couldn’t tell how your tests choose an environment.', fix: 'Open a failing test, choose “Rerun this test on this PC”, and say which variable chooses it.' }];
       const on = names.filter(n => allowed.includes(n.toLowerCase()));
       return [on.length ? { ...base, status: 'ok', detail: `Playwright ${version} in ${dirname(configs[0])}, allowed on ${on.join(', ')}.` } : { ...base, status: 'warn', detail: `Found ${names.join(', ')}, but reruns aren’t allowed on any of them yet.`, fix: 'Open a failing test and choose where reruns are allowed.' }];
     }

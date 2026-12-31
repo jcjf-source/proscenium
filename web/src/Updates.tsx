@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { UpdateStatus } from '../../shared/types.ts';
 import { ago, api, size } from './api.ts';
 import { Bar } from './Downloads.tsx';
+import { Squares } from './Working.tsx';
 
 export interface Updates { status: UpdateStatus | null; check: () => Promise<void>; install: () => Promise<void> }
 
@@ -68,6 +69,24 @@ export function UpdateDialog({ updates: { status, install }, onClose }: { update
       </form>
     </dialog>
   );
+}
+
+/** Always in the menu while there's a newer version, even after “Not now”. */
+export function UpdateButton({ status, onOpen, short }: { status: UpdateStatus | null; onOpen: () => void; short?: boolean }) {
+  if (!status?.latest) return null;
+  const working = status.state !== 'idle';
+  return <button className="button accent update-button" onClick={onOpen}>{working ? <Squares size={16} /> : <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.500v8M4.500 7.500L8 11l3.500-3.500M3 13.500h10" /></svg>}{working ? 'Updating…' : short ? <>Update<span className="sr"> to {status.latest.version}</span></> : `Update to ${status.latest.version}`}</button>;
+}
+
+/** The version at the foot of the menu, with a way to look for a newer one. */
+export function VersionLine({ updates: { status, check } }: { updates: Updates }) {
+  const [look, setLook] = useState<'busy' | 'done' | 'failed' | null>(null);
+  if (!status) return null;
+  const go = async () => { setLook('busy'); try { await check(); setLook('done'); } catch { setLook('failed'); } };
+  const failed = look === 'failed' || (look === 'done' && !!status.problem);
+  return <div className="version-line"><span>Version {status.current}</span>
+    {status.enabled && !status.latest && <button className="link" disabled={look === 'busy'} onClick={() => void go()}>{look === 'busy' ? 'Checking…' : failed ? 'Try again' : 'Check for updates'}</button>}
+    <span role="status">{failed ? status.problem ?? 'Couldn’t check for updates.' : look === 'done' && !status.latest ? 'You have the latest version.' : ''}</span></div>;
 }
 
 /** The version, on the Connections page. */

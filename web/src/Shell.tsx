@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { CronDashboard, FoundTest, PipelineStatus, RunSummary } from '../../shared/types.ts';
 import { outcomeLabel, plural, useApi } from './api.ts';
 import { Logo, Mark } from './bits.tsx';
+import { UpdateButton, VersionLine, type Updates } from './Updates.tsx';
 import { currentTheme, setTheme, themes, type Theme } from './theme.ts';
 
 const icons = {
@@ -35,14 +36,14 @@ export function ThemePicker() {
 function Links({ page, fresh, items }: { page: string; fresh: number; items: Item[] }) {
   return items.map(i => <a key={i.page} href={`#/${i.page}`} aria-current={menuPage(page) === i.page ? 'page' : undefined}><Glyph name={i.icon} /><span>{i.name}</span>{i.page === 'pipelines' && fresh > 0 && <span className="badge" title={`${plural(fresh, 'new build')} with test reports`}>{fresh}<span className="sr"> new</span></span>}</a>);
 }
-function Menu({ page, fresh }: { page: string; fresh: number }) {
+function Menu({ page, fresh, updates }: { page: string; fresh: number; updates: Updates }) {
   return <>
     <nav aria-label="Main">{groups.map(([name, items]) => <div key={name ?? ''}>{name && <p>{name}</p>}<Links page={page} fresh={fresh} items={items} /></div>)}</nav>
-    <div className="side-foot"><Links page={page} fresh={0} items={foot} /><ThemePicker /></div>
+    <div className="side-foot"><Links page={page} fresh={0} items={foot} /><ThemePicker /><VersionLine updates={updates} /></div>
   </>;
 }
 
-export function Shell({ page, fresh, onSearch }: { page: string; fresh: number; onSearch: () => void }) {
+export function Shell({ page, fresh, updates, onUpdate, onSearch }: { page: string; fresh: number; updates: Updates; onUpdate: () => void; onSearch: () => void }) {
   const more = useRef<HTMLDialogElement>(null), tabs = [dashboard, pipelines, cron, runs];
   useEffect(() => { const close = () => more.current?.close(); addEventListener('hashchange', close); return () => removeEventListener('hashchange', close); }, []);
   return <>
@@ -50,11 +51,12 @@ export function Shell({ page, fresh, onSearch }: { page: string; fresh: number; 
     <aside className="side">
       <a className="brand" href="#/"><Logo />Proscenium</a>
       <button className="search-button" onClick={onSearch}><Glyph name="search" /><span>Search</span><kbd>Ctrl K</kbd></button>
-      <Menu page={page} fresh={fresh} />
+      <UpdateButton status={updates.status} onOpen={onUpdate} />
+      <Menu page={page} fresh={fresh} updates={updates} />
     </aside>
-    <header className="phone-bar"><a className="brand" href="#/"><Logo />Proscenium</a><button className="icon" aria-label="Search" onClick={onSearch}><Glyph name="search" /></button></header>
+    <header className="phone-bar"><a className="brand" href="#/"><Logo />Proscenium</a><UpdateButton short status={updates.status} onOpen={onUpdate} /><button className="icon" aria-label="Search" onClick={onSearch}><Glyph name="search" /></button></header>
     <nav className="phone-tabs" aria-label="Main">{<Links page={page} fresh={fresh} items={tabs} />}<button aria-current={!tabs.some(t => t.page === menuPage(page)) ? 'page' : undefined} onClick={() => more.current?.showModal()}><Glyph name="more" /><span>More</span></button></nav>
-    <dialog ref={more} className="phone-menu" aria-label="Menu" onClick={e => { if (e.target === e.currentTarget) e.currentTarget.close(); }}><div><Menu page={page} fresh={fresh} /><button className="button quiet" onClick={() => more.current?.close()}>Close</button></div></dialog>
+    <dialog ref={more} className="phone-menu" aria-label="Menu" onClick={e => { if (e.target === e.currentTarget) e.currentTarget.close(); }}><div><Menu page={page} fresh={fresh} updates={updates} /><button className="button quiet" onClick={() => more.current?.close()}>Close</button></div></dialog>
   </>;
 }
 

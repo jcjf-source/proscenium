@@ -14,7 +14,7 @@ Moving from an older copy? Put its `.env` file and `data` folder next to `start.
 
 ## Updates
 
-Proscenium checks GitHub for a new version when it starts and every few hours, and shows what's changed. It never updates by itself: choose **Update** and it downloads the new version, checks it against the release, and restarts. If the new version doesn't start, it goes back to the one you had. Your settings and runs are kept.
+Proscenium checks GitHub for a new version when it starts and every few hours, and shows what's changed. It never updates by itself: choose **Update** at the top of the menu and it downloads the new version, checks it against the release, and restarts. If the new version doesn't start, it goes back to the one you had. Your settings and runs are kept.
 
 The check sends nothing about you or your data. To turn it off, set `PROSCENIUM_UPDATES=off`.
 
@@ -73,13 +73,16 @@ Proscenium then works out how the test was run:
 
 1. From the build it came from: the pipeline, its parameters, and the command in its logs.
 2. Failing that, from the pipeline YAML in your folder. It follows templates, loops, matrices and npm scripts.
-3. Failing that, from your Playwright config and the names of files such as `.env.test`.
+3. Failing that, from your Playwright config and the names of files such as `.env.test` or `configuration/uat.json`.
+4. Failing that, by asking your own Playwright. It loads your config with no environment chosen, which shows the projects it has, such as `uat-adviser`, and which variables your code reads. No tests are loaded or run.
+
+If it still can't tell, the page asks which variable chooses the environment and what the environments are called. You only answer once. You can also change it there later, under **Where reruns are allowed**.
 
 It takes the environment, the type of user and any other variables from there, and matches the environment's name against the address the test failed on. Your config still loads its own `.env` files and logins. The page shows what it will use before you run anything.
 
 **Reruns aren't allowed anywhere until you tick an environment on that page.** The test runs for real, so leave out production, and any environment whose data matters.
 
-If a variable can't be worked out, such as a secret, the page names it. Add it to `.env` as `RERUN_SET_NAME=value`. If environments can't be found at all, or you'd rather set them yourself, list them:
+If a variable can't be worked out, such as a secret, the page names it. Add it to `.env` as `RERUN_SET_NAME=value`. If you'd rather set environments yourself, list them:
 
 ```
 RERUN_1_NAME=Test
@@ -114,7 +117,7 @@ If you have several configs or environments, choose which to use at the top of t
 
 A failing test's page lists the addresses that test uses, and the **Environments** page (open it from Connections) lists them for every environment. Open an address to see how it's put together, with the file and line each piece comes from. This needs your own copy of the tests with `npm install` done, the same as reruns.
 
-- **The base address comes from Playwright.** Proscenium loads your Playwright config for an environment, without loading or running any tests. That runs your own config code, so it's only done where you've allowed reruns.
+- **The base address comes from Playwright.** Proscenium loads your Playwright config for an environment, without loading or running any tests. That runs your own config code, so it's only done with an environment's settings where you've allowed reruns.
 - **The steps come from reading your code**: tests, hooks, fixtures, page objects, helpers, and JSON or YAML files. Nothing is run for this, `.env` files aren't opened, and nothing outside your repository is read.
 - Anything that's only known while a test runs, such as an ID, is shown as a gap like `{account.id}`. Very indirect code may only be followed part of the way, so the list can be incomplete.
 - Passwords, tokens and sign-in details in addresses are hidden.

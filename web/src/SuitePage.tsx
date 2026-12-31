@@ -3,6 +3,7 @@ import type { DocCoverage, EndpointCoverage, Finding, FindingKind, SuiteScan, Su
 import { ago, api, plural, useApi, when } from './api.ts';
 import { Method } from './ApiBits.tsx';
 import { Mark, Problem } from './bits.tsx';
+import { Working } from './Working.tsx';
 
 type Done = Extract<SuiteScan, { status: 'done' }>;
 const name = (t: SuiteTest) => [...t.path, t.title].join(' › ');
@@ -110,6 +111,13 @@ function Choices({ scan, busy, choose }: { scan: Done; busy: boolean; choose: (c
   </div>;
 }
 
+/** How far a scan has got. It carries on if the page is closed. */
+function Progress({ scan }: { scan: Extract<SuiteScan, { status: 'scanning' }> | null }) {
+  if (!scan || scan.asking) return <Working title="Asking Playwright for your tests" detail="This can take a minute or two for a big suite. None of them are run, and you can use other pages while you wait." since={scan?.since} />;
+  const part = scan.total ? scan.done / scan.total : 0;
+  return <Working title={part < 1 ? 'Reading your tests’ code' : 'Putting it all together'} detail={part < 1 ? 'Looking for things worth fixing, and the API calls they make.' : 'Comparing it with your imported runs.'} value={part < 1 ? part : null} since={scan.since} />;
+}
+
 export function SuitePage({ tab = '' }: { tab?: string }) {
   const [tries, setTries] = useState(0);
   const [scan, setScan] = useState<Done | null>(null);
@@ -137,7 +145,7 @@ export function SuitePage({ tab = '' }: { tab?: string }) {
         <div><button className="button quiet" disabled={busy} onClick={() => setTries(n => n + 1)}>{busy && scan ? 'Scanning…' : 'Scan again'}</button></div></header>
       {failed && <Problem message={failed} retry={() => { reload(); progress.reload(); }} />}
       {now?.status === 'setup' && <p className="note">{now.message} <a href="#/settings">Open Settings</a></p>}
-      {busy && !scan && <div className="scan-progress" role="status">{now?.status === 'scanning' && !now.asking ? <><p>Reading your tests’ code.</p><div className="meter"><i style={{ width: `${now.total ? (now.done / now.total) * 100 : 0}%` }} /></div></> : <p>Asking Playwright for your tests. It can take a minute or two for a big suite, and none of them are run.</p>}</div>}
+      {busy && <Progress scan={now?.status === 'scanning' ? now : null} />}
       {scan && now?.status !== 'setup' && <Choices scan={scan} busy={busy} choose={(c, e) => void choose(c, e)} />}
       {scan && now?.status !== 'setup' && !scan.listed && <div className="note"><p>Playwright couldn’t list your tests, so {scan.tests.length ? 'these come from reading the code, and some may be missing' : 'Proscenium tried reading the code instead'}.{scan.environments.length > 0 && ' If your config needs an environment, choose one above.'}</p>{scan.problem && <p>Reason: <code>{scan.problem}</code>{/^(?:Error: )?Cannot find (?:module|package)/.test(scan.problem) && ' Try “npm install” in that folder, then scan again.'}</p>}</div>}
       {scan && now?.status !== 'setup' && !scan.tests.length && <p className="note">No Playwright tests were found in {scan.folder}. If they’re somewhere else, change the folder in <a href="#/settings">Settings</a>.</p>}

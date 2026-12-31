@@ -29,7 +29,7 @@ async function scan(t: TestContext, all: Record<string, string>, results: { file
   if (operations.length) db.prepare("INSERT INTO api_docs (id, name, title, hosts, pages, added_at, warnings, operations) VALUES ('d', 'platform.pdf', 'Platform API', ?, 9, 1, '[]', ?)").run(JSON.stringify(['api.sit.wealth.example']), JSON.stringify(operations.map((o, i) => ({ id: String(i), title: '', page: 1, statuses: [], text: '', ...o }))));
   const reruns = new Reruns(store, { folder, environments: [], base: {} }), suite = new Suite(reruns, store, new Docs(store));
   t.after(() => reruns.close());
-  const finish = async (fresh = false): Promise<Done> => { for (let first = true; ; first = false) { const v = await suite.view(first && fresh); if (v.status === 'done') return v; assert.equal(v.status, 'scanning'); await sleep(20); } };
+  const finish = async (fresh = false): Promise<Done> => { for (let first = true; ; first = false) { const v = await suite.view(first && fresh); if (v.status === 'done') return v; assert.ok(v.status === 'scanning' && Date.now() - v.since < 60_000 && v.done <= v.total); await sleep(20); } };
   return { folder, suite, finish };
 }
 

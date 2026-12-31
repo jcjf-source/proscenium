@@ -375,7 +375,7 @@ export interface SuiteTest {
 export interface EndpointCoverage { method: string; path: string; title: string; page: number; tests: number[]; /** Tests that would call it, but are skipped. */ skipped: number[]; /** How many recorded tests called it, in traces from imported runs. */ recorded: number }
 export interface DocCoverage { id: string; name: string; endpoints: EndpointCoverage[]; /** Calls that fit this document but go to an address it doesn't list. */ elsewhere: { host: string; calls: number }[] }
 export interface SuiteCall { method: string | null; text: string; tests: number[] }
-export type SuiteScan = { status: 'setup'; message: string } | { status: 'scanning'; /** While Playwright is being asked, there's no telling how long it'll take. */ asking: boolean; done: number; total: number } | {
+export type SuiteScan = { status: 'setup'; message: string } | { status: 'scanning'; /** While Playwright is being asked, there's no telling how long it'll take. */ asking: boolean; done: number; total: number; /** When it started. */ since: number } | {
   status: 'done'; folder: string; at: number;
   /** Whether Playwright listed the tests. If not, why, and they come from reading the code. */
   listed: boolean; problem: string | null;
@@ -400,6 +400,8 @@ export interface RerunOption {
   uses: { name: string; value: string | null }[];
   /** Variables the pipeline sets whose values can't be known here. */
   missing: string[];
+  /** The Playwright project it runs, when that's what chooses the environment. */
+  project: string | null;
 }
 export type RerunView = { status: 'off' } | {
   status: 'ok'; folder: string | null;
@@ -409,7 +411,9 @@ export type RerunView = { status: 'off' } | {
   failedAt: string[];
   environments: RerunOption[];
   /** Environments worked out from the pipeline and the tests' folder, whether or not reruns may use them. */
-  found: { environments: { name: string; allowed: boolean; live: boolean }[]; failedIn: string | null; source: 'build' | 'pipeline' | 'config' } | null;
+  found: { environments: { name: string; allowed: boolean; live: boolean }[]; failedIn: string | null; source: 'build' | 'pipeline' | 'config' | 'playwright' | 'you' } | null;
+  /** What was found out when it wasn't enough, for asking the user about the rest. */
+  hints: { names: string[]; variables: string[]; problem: string | null };
   /** Whether it's still working out where the test failed. */
   looking: boolean;
   /** The one the test failed in. */

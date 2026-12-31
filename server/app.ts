@@ -126,6 +126,7 @@ export function createApp(store: Store, config: Config, deps: Deps & { updater?:
   app.get('/api/suite', async c => c.json(await suite.view(c.req.query('fresh') === '1')));
   app.put('/api/suite', async c => { const { config, environment } = await c.req.json<{ config?: unknown; environment?: unknown }>(); suite.choose({ config: typeof config === 'string' ? config : null, environment: typeof environment === 'string' ? environment : null }); return c.json({ ok: true }); });
   app.get('/api/addresses', async c => c.json(await addresses.book(c.req.query('fresh') === '1')));
+  app.put('/api/reruns/choice', async c => { reruns.tell(await c.req.json<{ variable?: unknown; names?: unknown } | null>()); return c.json({ ok: true }); });
   app.put('/api/reruns/environments', async c => { const { names, seen } = await c.req.json<{ names?: unknown; seen?: unknown }>(); reruns.allow(names, seen); return c.json({ ok: true }); });
   app.post('/api/tests/:id/rerun', async c => {
     const { environment, headed } = await c.req.json<{ environment?: unknown; headed?: unknown }>();

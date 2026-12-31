@@ -3,6 +3,7 @@ import type { AddressBook } from '../../shared/types.ts';
 import { plural, useApi } from './api.ts';
 import { AddressRow } from './Addresses.tsx';
 import { Problem } from './bits.tsx';
+import { Working } from './Working.tsx';
 
 type Environment = AddressBook['environments'][number];
 
@@ -30,7 +31,7 @@ export function EnvironmentsPage() {
       <header className="page-head split"><div><h1>Environments</h1><p>The addresses your tests use in each environment, and how your code puts them together. Open one to see each step.</p></div>
         <div><button className="button quiet" disabled={!data && !error} onClick={() => setTries(n => n + 1)}>Check again</button></div></header>
       {error && <Problem message={error} retry={reload} />}
-      {!data && !error && <p className="faint" role="status">Loading your Playwright config and reading your tests. This can take a minute the first time.</p>}
+      {!data && !error && <Working key={tries} title="Working out your environments" detail="Loading your Playwright config and reading your tests. This can take a minute the first time, and none of them are run." />}
       {data?.setup && <p className="note">{data.setup} <a href="#/settings">Open Settings</a></p>}
       {data?.environments.map((e, i) => <Card key={i} environment={e} />)}
       {data && !data.setup && !data.environments.length && !data.waiting.length && <p className="note">Proscenium couldn’t find any environments in your tests. You can list them in <a href="#/settings">Settings</a>.</p>}
