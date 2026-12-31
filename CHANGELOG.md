@@ -2,6 +2,17 @@
 
 The section for a version becomes its release notes, and is what people see in the app before they update. Keep it to plain bullet points.
 
+## 1.1.0
+
+- See which parts of an investment platform a run's failures affect, such as ISAs, pensions or client money, with the most serious first
+- Find out when a test expects an old tax-year figure, or when the app is using one
+- Browse the UK rules behind this on the new Rules page, each with its official source and the date it was checked
+- Add your own platform's fees, cut-off times and product rules in a file on your computer
+- Rerun a failed test on your PC, against the environment it failed in
+- Add a PDF of any system's API documentation, and see what it says when a test's call to that system fails
+- Set up a certificate, or a username and password, for each system you test, and check that it works
+- See the API calls each test made, starting with the ones most likely to have caused the failure
+
 ## 1.0.0
 
 - Update Proscenium from inside the app, with no git or npm needed

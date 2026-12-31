@@ -1,6 +1,8 @@
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readSystems } from './apis.ts';
+import { readEnvironments, rerunFolder } from './reruns.ts';
 import { splitList } from './links.ts';
 
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -8,6 +10,8 @@ export const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const home = process.env.PROSCENIUM_HOME ? resolve(process.env.PROSCENIUM_HOME) : root;
 export const envFile = resolve(home, '.env');
 export const hasEnvFile = existsSync(envFile);
+const outside = { ...process.env };
+for (const name of Object.keys(outside)) if (name.startsWith('PROSCENIUM_')) delete outside[name];
 // Real environment variables win over the file, which is what CI expects.
 if (hasEnvFile) process.loadEnvFile(envFile);
 
@@ -24,6 +28,7 @@ export const config = {
   port: number('PORT', 4600),
   dataDir: resolve(home, text('PROSCENIUM_DATA_DIR') ?? './data'),
   maxUploadBytes: number('PROSCENIUM_MAX_UPLOAD_MB', 2048) * 1024 * 1024,
+  rulesFile: resolve(home, text('PROSCENIUM_RULES') ?? './my-rules.json') as string | null,
   updates: text('PROSCENIUM_UPDATES')?.toLowerCase() !== 'off',
   ado: {
     links: [
@@ -34,6 +39,8 @@ export const config = {
     pat: text('ADO_PAT'),
   },
   testRepo: text('TEST_REPO'),
+  rerun: { folder: rerunFolder(text('RERUN_FOLDER'), text('TEST_REPO'), home), environments: readEnvironments(process.env), base: outside },
+  apis: readSystems(process.env, home),
   datadog: {
     site: text('DD_SITE'),
     apiKey: text('DD_API_KEY'),

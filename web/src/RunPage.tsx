@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import type { Cause, Outcome, RunDetail } from '../../shared/types.ts';
 import { api, duration, outcomeLabel, plural, sourceLabel, useApi, when } from './api.ts';
 import { CountsBar, Headline, Legend, Mark, Problem, testCount } from './bits.tsx';
+import { Affects, FigureNotes } from './RuleBits.tsx';
 import { TestMap } from './TestMap.tsx';
 
 function seen(cause: Cause) {
@@ -42,6 +43,7 @@ export function RunPage({ id }: { id: string }) {
   const selected = picked === null ? null : causes.find(c => c.fingerprint === picked) ?? causes[0] ?? null;
   const byId = new Map(data.tests.map(t => [t.id, t]));
   const { failed, flaky } = run.counts;
+  const areaNames = (c: Cause) => data.areas.filter(a => a.testIds.some(t => c.testIds.includes(t))).map(a => a.name);
   const fresh = causes.filter(c => c.isNew).length;
   const title = failed ? `${plural(failed, 'failure')}, ${plural(causes.filter(c => c.failed).length, 'pattern')}` : flaky ? `No failures, ${flaky} flaky` : 'No failures';
   const remove = async () => {
@@ -61,13 +63,15 @@ export function RunPage({ id }: { id: string }) {
       {run.warnings.map(w => <p key={w} className="note">{w}</p>)}
       {run.globalErrors.map((e, i) => <pre key={i} className="note">{e}</pre>)}
 
+      <Affects data={data} />
+
       <div className={`overview ${causes.length ? '' : 'single'}`}>
         {causes.length > 0 && <section className="cause-list">
           <header><h2>Failure patterns</h2>{selected && <button className="link" onClick={() => setPicked(null)}>Clear selection</button>}</header>
           <ul>{(everyPattern ? causes : causes.slice(0, 6)).map(c => (
             <li key={c.fingerprint}><button aria-pressed={selected?.fingerprint === c.fingerprint} onClick={() => setPicked(c.fingerprint)}>
               <Mark outcome={c.failed ? 'failed' : 'flaky'} size={16} />
-              <span><b><Headline text={c.headline} /></b><small>{tested(c)} · {seen(c)}</small></span>
+              <span><b><Headline text={c.headline} /></b><small>{[tested(c), seen(c), ...areaNames(c).slice(0, 2)].join(' · ')}</small></span>
               <CauseHistory cause={c} />
             </button></li>))}
           </ul>
@@ -84,6 +88,7 @@ export function RunPage({ id }: { id: string }) {
           <p className="kind">{selected.kind}</p>
           <h3><Headline text={selected.headline} /></h3>
           <pre>{selected.message}</pre>
+          <FigureNotes notes={data.notes.filter(n => n.testIds.some(t => selected.testIds.includes(t)))} />
         </div>
         <div>
           <h4>{plural(selected.testIds.length, 'test')} with this error</h4>

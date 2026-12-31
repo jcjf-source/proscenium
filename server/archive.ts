@@ -49,7 +49,7 @@ export class Archive {
     });
   }
 
-  private stream(entry: Entry) {
+  stream(entry: Entry) {
     return new Promise<NodeJS.ReadableStream>((resolve, reject) => {
       this.zip.openReadStream(entry, (err, stream) => (err || !stream ? reject(new ImportError(`${this.label}: couldn’t read ${entry.fileName} (${err?.message})`)) : resolve(stream)));
     });

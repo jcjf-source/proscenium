@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
 import type { Attachment, TestDetail } from '../../shared/types.ts';
 import { duration, outcomeLabel, size, useApi, when } from './api.ts';
+import { ApiCalls } from './ApiBits.tsx';
+import { FigureNotes, TestRules } from './RuleBits.tsx';
+import { Rerun } from './Rerun.tsx';
 import { RepoPanel } from './RepoPanel.tsx';
 import { Ansi, Headline, Mark, Problem, splitError } from './bits.tsx';
 
@@ -30,7 +33,7 @@ export function TestPage({ id }: { id: string }) {
 
   return (
     <main className="page test">
-      <nav aria-label="Breadcrumb"><a href="#/">Runs</a><span>/</span><a href={`#/runs/${run.id}`}>{run.name}</a></nav>
+      <nav aria-label="Breadcrumb"><a href="#/">Runs</a><span>/</span>{run.rerunOf !== null ? <><a href={`#/tests/${run.rerunOf}`}>The test this reruns</a><span>/</span><span>Rerun on {run.name}, {when(run.startedAt)}</span></> : <a href={`#/runs/${run.id}`}>{run.name}</a>}</nav>
       <header className="test-head">
         <h1>{test.title}</h1>
         <p><span className="result"><Mark outcome={test.outcome} />{outcomeLabel[test.outcome]}</span>{test.path.length > 0 && <span>{test.path.join(' › ')}</span>}<code>{test.file}:{test.line}</code>{test.project && <span>{test.project}</span>}</p>
@@ -38,7 +41,12 @@ export function TestPage({ id }: { id: string }) {
 
       {history.length > 1 && <section className="past"><h2>Past results</h2><ol>{history.map(h => <li key={h.runId}><a href={`#/tests/${h.testId}`} aria-current={h.testId === test.id ? 'page' : undefined} aria-label={`${h.runName}: ${outcomeLabel[h.outcome]}`} title={`${h.runName}, ${when(h.startedAt)}: ${outcomeLabel[h.outcome]}`}><Mark outcome={h.outcome} size={20} /><small>{h.runName}</small></a></li>)}</ol></section>}
 
+      {run.rerunOf !== null && run.warnings.map(w => <p key={w} className="note">{w}</p>)}
+      {(test.outcome === 'failed' || test.outcome === 'flaky') && <Rerun key={test.id} testId={test.id} />}
+
       {attempts.length > 1 && <div className="attempts" role="group" aria-label="Attempts">{attempts.map((a, i) => <button key={i} aria-pressed={a === attempt} onClick={() => setChosen(i)}><Mark outcome={a.status === 'passed' ? 'passed' : a.status === 'skipped' ? 'skipped' : 'failed'} />{i === 0 ? 'First attempt' : `Retry ${i}`}<small>{a.status === 'timedOut' ? 'timed out' : a.status}, {duration(a.durationMs)}</small></button>)}</div>}
+
+      <FigureNotes notes={data.rules.notes} />
 
       {attempt && <div className={`evidence ${images.length || videos.length || trace ? '' : 'single'}`}>
         <div>
@@ -64,6 +72,8 @@ export function TestPage({ id }: { id: string }) {
           {others.length > 0 && <ul className="others">{others.map(f => <li key={f.id}><a href={url(f)} download>{f.name}</a> <small>{size(f.size)}</small></li>)}</ul>}
         </aside>
       </div>}
+      {attempt && <ApiCalls testId={test.id} retry={attempt.retry} />}
+      <TestRules rules={data.rules} />
       <RepoPanel testId={test.id} failing={test.outcome === 'failed' || test.outcome === 'flaky'} />
       {files.some(f => f.missing) && <p className="faint">Not included in the import: {files.filter(f => f.missing).map(f => f.name).join(', ')}</p>}
     </main>

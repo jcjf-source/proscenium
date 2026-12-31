@@ -4,6 +4,7 @@ import { serve } from '@hono/node-server';
 import { createApp } from './app.ts';
 import { openDatabase } from './db.ts';
 import { config, home, root } from './env.ts';
+import { Reruns } from './reruns.ts';
 import { Store } from './ingest.ts';
 import { Updater } from './updates.ts';
 import type { PipelineNews } from '../shared/types.ts';
@@ -18,7 +19,9 @@ const updater = new Updater({
   current: version, home: launched ? home : null, enabled: config.updates, failed: process.env.PROSCENIUM_FAILED_UPDATE,
   restart: next => process.send!({ type: 'switch', version: next }, () => { store.db.close(); process.exit(0); }),
 });
-const app = createApp(store, config, { updater });
+const reruns = new Reruns(store, config.rerun);
+process.on('exit', () => reruns.close());
+const app = createApp(store, config, { updater, reruns });
 const server = serve({ fetch: app.fetch, port: config.port, hostname: '127.0.0.1' }, () => {
   console.log(`Proscenium is running at http://localhost:${config.port}`);
   if (launched) process.send!({ type: 'ready' });

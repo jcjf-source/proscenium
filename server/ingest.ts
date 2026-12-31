@@ -15,6 +15,10 @@ export interface ImportOptions {
   name?: string; branch?: string; commit?: string; isSample?: boolean; startedAt?: number; externalId?: string; sourceUrl?: string; warnings?: string[];
   /** Ignore files with no report in them, as long as another file has one. */
   skipEmpty?: boolean;
+  /** The test this is a local rerun of. Kept apart from other runs. */
+  rerunOf?: number;
+  /** Where a JSON report's attachments are, for one made on this computer. */
+  folder?: string;
 }
 
 /** Copies an attachment to `to`, or returns false when the report doesn't include the file. */
@@ -209,6 +213,15 @@ export class Store {
       for (const file of files) {
         try { all.push(...await discover(file, work, open)); } catch (e) { if (!options.skipEmpty || !(e instanceof NoReportError)) throw e; }
       }
+      if (options.folder) {
+        const base = resolve(options.folder) + sep;
+        for (const f of all) f.fetch = async (path, to) => {
+          const full = resolve(path);
+          if (!full.startsWith(base) || !existsSync(full)) return false;
+          await copyFile(full, to);
+          return true;
+        };
+      }
       if (!all.length) throw new NoReportError('None of these files contain a Playwright report.');
 
       // One artifact often holds the same run in several formats. Use the richest one only.
@@ -245,9 +258,9 @@ export class Store {
     const addAttachment = db.prepare('INSERT INTO attachments (attempt_id, name, content_type, sha, size) VALUES (?,?,?,?,?)');
     db.exec('BEGIN');
     try {
-      db.prepare('INSERT INTO runs (id, name, imported_at, started_at, duration_ms, source, files, branch, commit_sha, pw_version, is_sample, warnings, global_errors, external_id, source_url) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(
+      db.prepare('INSERT INTO runs (id, name, imported_at, started_at, duration_ms, source, files, branch, commit_sha, pw_version, is_sample, warnings, global_errors, external_id, source_url, rerun_of) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(
         id, name, Date.now(), Math.round(options.startedAt ?? report.startedAt), report.durationMs, kind, JSON.stringify(parts > files.length ? [...files.map(f => f.name), `${parts} shards`] : files.map(f => f.name)),
-        options.branch ?? report.branch, report.commit ?? options.commit ?? null, report.version, options.isSample ? 1 : 0, JSON.stringify(warnings), JSON.stringify(report.globalErrors.map(redact)), options.externalId ?? null, options.sourceUrl ?? null);
+        options.branch ?? report.branch, report.commit ?? options.commit ?? null, report.version, options.isSample ? 1 : 0, JSON.stringify(warnings), JSON.stringify(report.globalErrors.map(redact)), options.externalId ?? null, options.sourceUrl ?? null, options.rerunOf ?? null);
       for (const test of report.tests) {
         const error = test.outcome === 'failed' || test.outcome === 'flaky' ? test.attempts.find(a => a.errors.length)?.errors[0] : undefined;
         const failing = test.outcome === 'failed' || test.outcome === 'flaky';
@@ -275,7 +288,8 @@ export class Store {
   /** Deletes runs, then any attachment files nothing else refers to. */
   async remove(ids: string[]) {
     const shas = new Set<string>();
-    for (const id of ids) {
+    const reruns = this.db.prepare('SELECT r.id FROM runs r JOIN tests t ON t.id = r.rerun_of WHERE t.run_id = ?');
+    for (const id of [...ids.flatMap(id => reruns.all(id).map(r => r.id as string)), ...ids]) {
       for (const row of this.db.prepare('SELECT DISTINCT a.sha FROM attachments a JOIN attempts t ON t.id = a.attempt_id JOIN tests s ON s.id = t.test_id WHERE s.run_id = ? AND a.sha IS NOT NULL').all(id)) shas.add(row.sha as string);
       this.db.prepare('DELETE FROM runs WHERE id = ?').run(id);
     }

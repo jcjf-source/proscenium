@@ -3,4 +3,10 @@ dist/
 release/
 data/
 .env
+my-rules.json
+certs/
+*.pfx
+*.p12
+*.pem
+*.key
 sample/test-results/

@@ -1,15 +1,18 @@
 import { access, constants, mkdir } from 'node:fs/promises';
+import { inspect } from './apis.ts';
 import { AdoError, networkReason, type Fetcher } from './ado.ts';
 import type { Connections, Deps } from './connections.ts';
 import { hasEnvFile, type Config } from './env.ts';
 import { playwrightVersion } from './ingest.ts';
+import { checkReruns } from './reruns.ts';
+import type { Rules } from './rules.ts';
 import type { Check } from '../shared/types.ts';
 
 const networkFix = 'Check the address in .env. Behind a proxy, set HTTPS_PROXY and NODE_USE_ENV_PROXY=1 in your shell before starting the app.';
 
-export async function runDoctor(config: Config, connections: Connections, deps: Deps = {}): Promise<Check[]> {
-  const [app, ado, repo, datadog] = await Promise.all([checkApp(config), checkAdo(connections), checkRepo(connections), checkDatadog(config, deps.fetch ?? fetch)]);
-  return [...app, ...ado, ...repo, ...datadog];
+export async function runDoctor(config: Config, connections: Connections, rules: Rules, deps: Deps = {}): Promise<Check[]> {
+  const [app, ado, repo, datadog, reruns] = await Promise.all([checkApp(config), checkAdo(connections), checkRepo(connections), checkDatadog(config, deps.fetch ?? fetch), checkReruns(config.rerun)]);
+  return [...app, ...checkRules(rules), ...ado, ...repo, ...reruns, ...datadog, ...config.apis.map(inspect)];
 }
 
 async function checkApp(config: Config): Promise<Check[]> {
@@ -25,6 +28,13 @@ async function checkApp(config: Config): Promise<Check[]> {
     checks.push({ id: 'data', group: 'This app', label: 'Data folder', status: 'fail', detail: `Can’t write to ${config.dataDir}.`, fix: 'Set PROSCENIUM_DATA_DIR in .env to a folder you can write to.' });
   }
   return checks;
+}
+
+function checkRules(rules: Rules): Check[] {
+  const { path, exists, count, problems } = rules.book().view.own;
+  const base = { id: 'rules', group: 'This app', label: 'Your own rules' };
+  if (problems.length) return [{ ...base, status: 'warn', detail: problems.join(' '), fix: `Correct ${path}. The rest of the file is still used.` }];
+  return exists ? [{ ...base, status: 'ok', detail: `${count} ${count === 1 ? 'rule' : 'rules'} from ${path}` }] : [];
 }
 
 async function checkAdo(connections: Connections): Promise<Check[]> {

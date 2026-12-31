@@ -80,7 +80,7 @@ test('copies that can’t update say so, and can be told not to look', async t =
   const { dir, store } = await setup(t);
   const github = fakeGitHub(await release(dir));
   const source = new Updater({ current: '1.9.0', home: null, enabled: true, fetch: github.fetch });
-  const app = createApp(store, { port: 1, dataDir: dir, maxUploadBytes: 1, updates: true, testRepo: null, ado: { links: [], pat: null }, datadog: { site: null, apiKey: null, appKey: null, env: null, services: [] } }, { updater: source });
+  const app = createApp(store, { port: 1, dataDir: dir, maxUploadBytes: 1, rulesFile: null, updates: true, testRepo: null, rerun: { folder: null, environments: [], base: {} }, apis: [], ado: { links: [], pat: null }, datadog: { site: null, apiKey: null, appKey: null, env: null, services: [] } }, { updater: source });
   const call = (path: string, method = 'GET') => app.request(path, { method, headers: { host: 'localhost:1' } });
   const s = await (await call('/api/updates')).json() as UpdateStatus;
   assert.deepEqual([s.canInstall, s.latest?.version], [false, '1.10.0']);

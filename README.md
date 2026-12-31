@@ -39,6 +39,49 @@ Drop files anywhere in the app.
 
 Blob reports are merged by the Playwright version installed here, which must be at least as new as the one that made them. New releases of Proscenium bring a newer one. If you run from source: `npm install @playwright/test@latest`
 
+## Rules for UK investment platforms
+
+When a run tests an investment platform, Proscenium shows which areas its failures touch, such as ISAs, pensions or client money. It finds them by looking for words in test names, folders and errors, so clear test names give better results. Runs for other kinds of site look the same as before.
+
+It also compares the amounts that failing tests expect with the official figures on the day of the run. If a test still expects last year's allowance, it says so. Tests that set their own date can be judged wrongly, as only the run's date is known.
+
+The **Rules** page lists every rule with its source and the date it was checked. **This is a guide for testing, not compliance advice.** It leaves out many exceptions, and someone who knows the area should review it before you rely on it.
+
+To add your own rules, choose **Make a starter file** on that page. It creates `my-rules.json` next to `.env`, which updates never touch. Each rule needs a `title`, `area`, `words` to look for and the `rule` itself. `figures` and `link` are optional. To share one file with your team, set `PROSCENIUM_RULES` to its path.
+
+## Rerunning a failed test
+
+A failing test's page has **Rerun this test**, which runs just that test on your PC with your own copy of the tests. Set it up in `.env`:
+
+```
+RERUN_FOLDER=C:\repos\my-tests
+RERUN_1_NAME=Test
+RERUN_1_URL=https://test.example.com
+RERUN_1_SET_BASE_URL=https://test.example.com
+```
+
+- `RERUN_FOLDER` needs its packages and browsers installed. Leave it out if `TEST_REPO` is already a folder.
+- `RERUN_1_URL` lets Proscenium recognise where a test failed and choose that environment for you. The address comes from the trace, or from the error if there's no trace.
+- Anything after `RERUN_1_SET_` is passed to your tests as a variable. Use the ones your Playwright config reads.
+- Tests can only be rerun against environments listed here, so leave out production. Afterwards, Proscenium checks the address the test really used and warns you if it was a different one.
+- The test runs for real, so anything it creates or changes stays. Sign-in steps it depends on run first.
+- Values whose names contain words such as `PASSWORD`, `TOKEN` or `KEY` are hidden in the saved results, but a trace can still show what was typed.
+- Reruns have their own trace and evidence. They don't count towards your run history, and the last 5 are kept.
+
+## API docs
+
+Drop a PDF of a system's API documentation anywhere in the app, or add it on the **API docs** page. Proscenium lists the endpoints it finds. Each document has the addresses its system runs at, so several systems can be kept apart. When a test calls one of those addresses and fails, the test's page shows what the document says about the call and the status it returned.
+
+The calls come from the Playwright trace, so tests need tracing on, at least for failures. Without one, only a call named in the error can be shown. The PDF needs selectable text, so scanned pages can't be read. If you save it from Swagger or ReDoc, expand every section first, or only the endpoint names are included. Layouts vary, so check the list of endpoints against the document.
+
+### Signing in to those systems
+
+If a system needs a certificate, a username and password, or both, set them in `.env` with `API_1_URL`, `API_1_CERT` and so on. See `.env.example` for the full list. The API docs page then has a **Check connection** button for that system.
+
+- Certificates can be `.pfx`, `.p12` or `.pem`. One that's installed in Windows must be exported to a file first.
+- The username and password are sent as HTTP Basic sign-in. APIs that hand out a token aren't supported yet.
+- Logins are sent only to the address in `.env`, over https, and only when you choose **Check connection**. Playwright tests don't use them: they need their own settings.
+
 ## Azure DevOps
 
 Put links in `ADO_LINKS`, or paste them on the **Pipelines** page. Project, pipeline, build, pull request and repo links all work, including from your own Azure DevOps Server.

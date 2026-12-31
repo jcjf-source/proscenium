@@ -14,6 +14,8 @@ export interface RunSummary {
   commit: string | null;
   playwrightVersion: string | null;
   isSample: boolean;
+  /** The test this run is a local rerun of. */
+  rerunOf: number | null;
   warnings: string[];
   globalErrors: string[];
   counts: Counts;
@@ -50,7 +52,12 @@ export interface Cause {
   isNew: boolean;
 }
 
-export interface RunDetail { run: RunSummary; tests: TestSummary[]; causes: Cause[] }
+export interface RunDetail {
+  run: RunSummary; tests: TestSummary[]; causes: Cause[];
+  /** Most serious first. Empty when nothing in the run looks like an investment platform. */
+  areas: AffectedArea[];
+  notes: (FigureNote & { testIds: number[] })[];
+}
 
 export interface Attachment { id: number; name: string; contentType: string; size: number; missing: boolean }
 
@@ -72,6 +79,7 @@ export interface TestDetail {
   headline: string | null;
   kind: string | null;
   history: { runId: string; runName: string; startedAt: number; testId: number; outcome: Outcome }[];
+  rules: TestRules;
 }
 
 export type CheckStatus = 'ok' | 'warn' | 'fail' | 'off';
@@ -148,3 +156,83 @@ export interface UpdateStatus {
   checkedAt: number | null; problem: string | null;
   state: 'idle' | 'downloading' | 'unpacking' | 'restarting'; received: number; error: string | null;
 }
+
+export type FigureKind = 'money' | 'percent' | 'days' | 'age';
+/** Dates are inclusive, as YYYY-MM-DD. An open end means the rule sets no date, not that the date is unknown. */
+export interface Period { value: number; text: string; from: string | null; to: string | null }
+export interface Figure {
+  name: string;
+  kind: FigureKind;
+  /** Oldest first. A date outside every period is one the figure isn't known for. */
+  periods: Period[];
+  /** Values that were announced and then dropped, so tests may have been written for them. */
+  dropped?: { value: number; text: string; note: string }[];
+}
+export interface Rule {
+  id: string;
+  title: string;
+  text: string;
+  figures: Figure[];
+  source: { name: string; url: string } | null;
+  /** When the rule was last compared with its source. Null for your own rules. */
+  checked: string | null;
+  own: boolean;
+}
+export interface RuleChange { on: string; label: string; text: string; area: string; planned: boolean }
+export interface RuleArea { id: string; name: string; why: string; rules: Rule[] }
+export interface OwnRules { path: string | null; exists: boolean; count: number; problems: string[] }
+export interface Rulebook { areas: RuleArea[]; changes: RuleChange[]; checked: string; own: OwnRules }
+
+/** What an expected value in a failing test turns out to be. */
+export interface FigureNote {
+  kind: 'test-old' | 'test-early' | 'test-dropped' | 'app-old' | 'app-differs';
+  title: string;
+  text: string;
+  areaId: string;
+  ruleId: string;
+}
+/** An area of the rules that failing tests in a run touch. */
+export interface AffectedArea { id: string; name: string; why: string; testIds: number[]; failed: number; flaky: number; /** Every test in the run that names this area. */ total: number; rules: string[] }
+export interface TestRules { areas: { id: string; name: string; rules: Rule[]; more: number }[]; notes: FigureNote[]; date: string }
+
+export type { ApiCall } from '../server/traffic.ts';
+export type { ApiOperation } from '../server/apidocs.ts';
+import type { ApiCall } from '../server/traffic.ts';
+import type { ApiOperation } from '../server/apidocs.ts';
+/** An API document the user added, with the endpoints found in it. It describes one system, which may not be the one most tests are for. */
+export interface ApiDoc { id: string; name: string; /** Where that system runs. Only calls to these are matched to the document. */ hosts: string[]; title: string | null; pages: number; addedAt: number; warnings: string[]; operations: ApiOperation[] }
+export interface TestCall extends ApiCall {
+  /** Likely to be behind the failure. */
+  suspect: boolean;
+  doc: { id: string; name: string; /** Null when the call went to this system but the document doesn't describe it. */ operation: ApiOperation | null; /** What the document says about the status this call returned. */ says: string | null } | null;
+}
+/** The API calls one attempt made. From the trace, or failing that from an address in the error. */
+export interface TestApi { from: 'trace' | 'error' | 'none'; calls: TestCall[]; truncated: boolean; problem: string | null }
+
+/** A login from .env for a system the user tests. Says what is set, never the values. */
+export interface ApiLogin { id: string; name: string; host: string | null; cert: boolean; username: boolean; problem: string | null }
+
+export interface RerunResult {
+  runId: string; testId: number | null; environment: string; at: number; outcome: Outcome; headline: string | null;
+  /** Whether it failed the same way as before. Null unless it failed. */
+  same: boolean | null;
+  /** Another test, such as a sign-in step, that failed first. */
+  blockedBy: string | null;
+  warnings: string[];
+}
+export type RerunView = { status: 'off' } | {
+  status: 'ok'; folder: string | null;
+  /** What's missing from .env, if anything. */
+  setup: string | null;
+  /** Addresses the test used when it failed. */
+  failedAt: string[];
+  environments: { id: string; name: string; hosts: string[] }[];
+  /** The environment those addresses belong to. */
+  chosen: string | null;
+  /** Variables the Playwright config reads. */
+  reads: string[];
+  code: { branch: string | null; revision: string; changed: boolean; /** The version that failed, when it's a different one. */ failedOn: string | null } | null;
+  running: { testId: number; environment: string; startedAt: number; lines: string[] } | null;
+  problem: { message: string; output: string } | null;
+  results: RerunResult[];
+};

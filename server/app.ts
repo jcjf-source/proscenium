@@ -8,12 +8,17 @@ import { pipeline } from 'node:stream/promises';
 import { Hono, type Context } from 'hono';
 import { byteLimit, ImportError } from './archive.ts';
 import { Connections, type Deps } from './connections.ts';
+import { checkLogin, describeLogin } from './apis.ts';
+import { ApiDocError } from './apidocs.ts';
+import { Docs } from './docs.ts';
 import { runDoctor } from './doctor.ts';
 import { root, type Config } from './env.ts';
 import type { StagedFile, Store } from './ingest.ts';
 import { splitList, LinkError } from './links.ts';
 import { getRun, getTest, getTestOrigin, listRuns } from './queries.ts';
 import { RepoError } from './repo.ts';
+import { RerunError, Reruns } from './reruns.ts';
+import { Rules, RulesError } from './rules.ts';
 import { Updater, UpdateError } from './updates.ts';
 import type { CronRange, TestSource } from '../shared/types.ts';
 
@@ -23,11 +28,15 @@ const types: Record<string, string> = {
 };
 const traceViewer = join(dirname(createRequire(import.meta.url).resolve('playwright-core/package.json')), 'lib/vite/traceViewer');
 const samplesDir = join(root, 'samples');
+const MAX_PDF = 50 * 1024 ** 2;
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 
-export function createApp(store: Store, config: Config, deps: Deps & { updater?: Updater } = {}) {
+export function createApp(store: Store, config: Config, deps: Deps & { updater?: Updater; reruns?: Reruns } = {}) {
   const updater = deps.updater ?? new Updater({ current: '0.0.0', home: null, enabled: false });
   const connections = new Connections(config, store, deps);
+  const rules = new Rules(config.rulesFile);
+  const docs = new Docs(store);
+  const reruns = deps.reruns ?? new Reruns(store, config.rerun);
   const app = new Hono();
   const staging = join(config.dataDir, 'staging');
   const uploads = new Map<string, StagedFile[]>();
@@ -42,7 +51,7 @@ export function createApp(store: Store, config: Config, deps: Deps & { updater?:
     c.header('Referrer-Policy', 'no-referrer');
   });
   app.onError((e, c) => {
-    if (e instanceof ImportError || e instanceof LinkError) return c.json({ error: e.message }, 422);
+    if (e instanceof ImportError || e instanceof LinkError || e instanceof RulesError || e instanceof ApiDocError || e instanceof RerunError) return c.json({ error: e.message }, 422);
     console.error(e);
     return c.json({ error: 'Something went wrong. The terminal running Proscenium has the details.' }, 500);
   });
@@ -56,10 +65,12 @@ export function createApp(store: Store, config: Config, deps: Deps & { updater?:
   };
 
   app.get('/api/runs', c => c.json(listRuns(store.db)));
-  app.get('/api/runs/:id', c => { const run = getRun(store.db, c.req.param('id')); return run ? c.json(run) : c.json({ error: 'This run doesn’t exist any more.' }, 404); });
+  app.get('/api/runs/:id', c => { const run = getRun(store.db, c.req.param('id'), rules.book()); return run ? c.json(run) : c.json({ error: 'This run doesn’t exist any more.' }, 404); });
   app.delete('/api/runs/:id', async c => { await store.remove([c.req.param('id')]); return c.json({ ok: true }); });
-  app.get('/api/tests/:id', c => { const test = getTest(store.db, Number(c.req.param('id'))); return test ? c.json(test) : c.json({ error: 'This test doesn’t exist any more.' }, 404); });
-  app.get('/api/doctor', async c => c.json(await runDoctor(config, connections, deps)));
+  app.get('/api/tests/:id', c => { const test = getTest(store.db, Number(c.req.param('id')), rules.book()); return test ? c.json(test) : c.json({ error: 'This test doesn’t exist any more.' }, 404); });
+  app.get('/api/doctor', async c => c.json(await runDoctor(config, connections, rules, deps)));
+  app.get('/api/rules', c => c.json(rules.book().view));
+  app.post('/api/rules/starter', async c => { await rules.createStarter(); return c.json(rules.book().view); });
 
   app.get('/api/tests/:id/source', async c => {
     const { repo } = connections;
@@ -76,6 +87,48 @@ export function createApp(store: Store, config: Config, deps: Deps & { updater?:
       throw e;
     }
   });
+
+  app.get('/api/tests/:id/calls', async c => {
+    const calls = await docs.calls(Number(c.req.param('id')), Number(c.req.query('retry') ?? 0));
+    return calls ? c.json(calls) : c.json({ error: 'This test doesn’t exist any more.' }, 404);
+  });
+  app.get('/api/tests/:id/rerun', async c => {
+    const view = await reruns.view(Number(c.req.param('id')));
+    return view ? c.json(view) : c.json({ error: 'This test doesn’t exist any more.' }, 404);
+  });
+  app.post('/api/tests/:id/rerun', async c => {
+    const { environment, headed } = await c.req.json<{ environment?: unknown; headed?: unknown }>();
+    await reruns.start(Number(c.req.param('id')), String(environment ?? ''), headed === true);
+    return c.json({ ok: true });
+  });
+  app.delete('/api/tests/:id/rerun', c => { reruns.stop(Number(c.req.param('id'))); return c.json({ ok: true }); });
+
+  app.get('/api/logins', c => c.json(config.apis.map(describeLogin)));
+  app.post('/api/logins/:id/check', async c => {
+    const system = config.apis.find(s => s.id === c.req.param('id'));
+    return system ? c.json(await checkLogin(system)) : c.json({ error: 'This login isn’t in .env any more.' }, 404);
+  });
+  app.get('/api/docs', c => c.json(docs.list()));
+  app.put('/api/docs', async c => {
+    const name = (c.req.query('name') ?? 'document.pdf').split(/[\\/]/).pop()!.slice(0, 200);
+    const body = c.req.raw.body;
+    if (!body) return c.json({ error: 'There’s no file to read.' }, 422);
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for await (const chunk of Readable.fromWeb(body as import('node:stream/web').ReadableStream)) {
+      size += chunk.length;
+      if (size > MAX_PDF) return c.json({ error: `${name} is over ${MAX_PDF / 1024 ** 2} MB, which is too big to read as documentation.` }, 422);
+      chunks.push(chunk);
+    }
+    return c.json(await docs.add(name, new Uint8Array(Buffer.concat(chunks))));
+  });
+  app.put('/api/docs/:id', async c => {
+    const { hosts } = await c.req.json<{ hosts?: unknown }>();
+    if (typeof hosts !== 'string') return c.json({ error: 'Not a list of addresses.' }, 400);
+    docs.setHosts(c.req.param('id'), hosts);
+    return c.json(docs.list());
+  });
+  app.delete('/api/docs/:id', c => { docs.remove(c.req.param('id')); return c.json({ ok: true }); });
 
   app.get('/api/pipelines', c => c.json(connections.sources()));
   app.post('/api/pipelines', async c => c.json({ ids: connections.addLinks(splitList((await c.req.json<{ links?: string }>()).links)) }));

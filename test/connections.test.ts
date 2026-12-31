@@ -18,7 +18,7 @@ const dropped = JSON.parse(readFileSync(join(samples, 'manifest.json'), 'utf8'))
 async function start(t: TestContext, links = ['https://dev.azure.com/org/proj'], download?: Parameters<typeof fakeAdo>[1]) {
   const s = await setup(t);
   const ado = fakeAdo(undefined, download);
-  const config: Config = { port: 1, dataDir: join(s.dir, 'data'), maxUploadBytes: 50_000_000, updates: false, testRepo: null, ado: { links, pat: 'PAT' }, datadog: { site: null, apiKey: null, appKey: null, env: null, services: [] } };
+  const config: Config = { port: 1, dataDir: join(s.dir, 'data'), maxUploadBytes: 50_000_000, rulesFile: null, updates: false, testRepo: null, rerun: { folder: null, environments: [], base: {} }, apis: [], ado: { links, pat: 'PAT' }, datadog: { site: null, apiKey: null, appKey: null, env: null, services: [] } };
   const app = createApp(s.store, config, { fetch: ado.fetch });
   const call = (path: string, init: RequestInit = {}) => app.request(path, { ...init, headers: { host: 'localhost:1', ...init.headers } });
   const get = async <T>(path: string) => await (await call(path)).json() as T;
@@ -148,7 +148,7 @@ test('counts new builds without downloading them, until they’re seen or import
 
 test('says when it couldn’t check, rather than reporting nothing new', async t => {
   const s = await setup(t);
-  const config: Config = { port: 1, dataDir: join(s.dir, 'data'), maxUploadBytes: 1, updates: false, testRepo: null, ado: { links: ['org/proj'], pat: null }, datadog: { site: null, apiKey: null, appKey: null, env: null, services: [] } };
+  const config: Config = { port: 1, dataDir: join(s.dir, 'data'), maxUploadBytes: 1, rulesFile: null, updates: false, testRepo: null, rerun: { folder: null, environments: [], base: {} }, apis: [], ado: { links: ['org/proj'], pat: null }, datadog: { site: null, apiKey: null, appKey: null, env: null, services: [] } };
   const app = createApp(s.store, config, { fetch: fakeAdo().fetch, az: async () => ({ ok: false, missing: false, out: '' }) });
   const news = await (await app.request('/api/pipelines/news', { headers: { host: 'localhost:1' } })).json() as PipelineNews;
   assert.equal(news.count, 0);

@@ -6,9 +6,10 @@ import { createApp } from '../server/app.ts';
 import { Connections, type Deps } from '../server/connections.ts';
 import { runDoctor } from '../server/doctor.ts';
 import type { Config } from '../server/env.ts';
+import { Rules } from '../server/rules.ts';
 import { jsonReport, samples, setup } from './helpers.ts';
 
-const base = (dataDir: string): Config => ({ port: 1, dataDir, maxUploadBytes: 5_000_000, updates: false, testRepo: null, ado: { links: [], pat: null }, datadog: { site: null, apiKey: null, appKey: null, env: null, services: [] } });
+const base = (dataDir: string): Config => ({ port: 1, dataDir, maxUploadBytes: 5_000_000, rulesFile: null, updates: false, testRepo: null, rerun: { folder: null, environments: [], base: {} }, apis: [], ado: { links: [], pat: null }, datadog: { site: null, apiKey: null, appKey: null, env: null, services: [] } });
 async function start(t: TestContext, change: Partial<Config> = {}) {
   const s = await setup(t);
   const app = createApp(s.store, { ...base(join(s.dir, 'data')), ...change });
@@ -56,7 +57,7 @@ test('doctor explains each setup problem without leaking keys', async t => {
   const cfg = { ...base(process.cwd()), ado: { links: ['https://dev.azure.com/x/P', 'nonsense'], pat: null }, datadog: { site: 'datadoghq.eu', apiKey: 'KEY1', appKey: 'KEY2', env: 'staging', services: ['a', 'b'] } };
   const reply = (status: number, body: unknown = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
   const sent: string[] = [];
-  const run = (deps: Deps) => runDoctor(cfg, new Connections(cfg, store, deps), deps);
+  const run = (deps: Deps) => runDoctor(cfg, new Connections(cfg, store, deps), new Rules(null), deps);
   const good = await run({
     az: async () => ({ ok: true, missing: false, out: 'TOKEN' }),
     fetch: (async (url: string, init?: RequestInit) => { sent.push(String(init?.body ?? '')); return String(url).includes('spans') ? reply(200, { data: [{}] }) : reply(200, { series: [{}] }); }) as typeof fetch,

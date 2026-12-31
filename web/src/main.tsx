@@ -8,9 +8,11 @@ import { plural, useApi } from './api.ts';
 import { Logo } from './bits.tsx';
 import { ConnectionsPage } from './ConnectionsPage.tsx';
 import { CronPage } from './CronPage.tsx';
+import { DocsPage } from './DocsPage.tsx';
 import { DownloadDock, fractionOf, useDownloads } from './Downloads.tsx';
 import { ImportDialog } from './ImportDialog.tsx';
 import { PipelinesPage } from './PipelinesPage.tsx';
+import { RulesPage } from './RulesPage.tsx';
 import { RunPage } from './RunPage.tsx';
 import { RunsPage } from './RunsPage.tsx';
 import { TestPage } from './TestPage.tsx';
@@ -22,6 +24,7 @@ function App() {
   const [route, setRoute] = useState(read);
   const [theme, setTheme] = useState(document.documentElement.dataset.theme);
   const [files, setFiles] = useState<File[] | null>(null);
+  const [pdfs, setPdfs] = useState<File[]>([]);
   const [dragging, setDragging] = useState(false);
   const [version, setVersion] = useState(0);
   const { data: news, reload: checkNews } = useApi<PipelineNews>('/api/pipelines/news');
@@ -62,7 +65,10 @@ function App() {
       depth = 0;
       setDragging(false);
       const dropped = [...(e.dataTransfer?.files ?? [])];
-      setFiles(f => [...(f ?? []), ...dropped]);
+      const isPdf = (f: File) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
+      const reports = dropped.filter(f => !isPdf(f));
+      if (reports.length) setFiles(f => [...(f ?? []), ...reports]);
+      if (reports.length < dropped.length) { setPdfs(dropped.filter(isPdf)); location.hash = '#/docs'; }
     };
     addEventListener('dragenter', enter); addEventListener('dragleave', leave); addEventListener('dragover', over); addEventListener('drop', drop);
     return () => { removeEventListener('dragenter', enter); removeEventListener('dragleave', leave); removeEventListener('dragover', over); removeEventListener('drop', drop); };
@@ -85,7 +91,7 @@ function App() {
     <>
       <header className="bar">
         <a className="brand" href="#/"><Logo />Proscenium</a>
-        <nav aria-label="Main"><a href="#/" aria-current={page === '' ? 'page' : undefined}>Runs</a><a href="#/pipelines" aria-current={page === 'pipelines' ? 'page' : undefined}>Pipelines{!!news?.count && <span className="badge" title={`${plural(news.count, 'new build')} with test reports`}>{news.count}<span className="sr"> new</span></span>}</a><a href="#/cron" aria-current={page === 'cron' ? 'page' : undefined}>Cron jobs</a><a href="#/connections" aria-current={page === 'connections' ? 'page' : undefined}>Connections</a></nav>
+        <nav aria-label="Main"><a href="#/" aria-current={page === '' ? 'page' : undefined}>Runs</a><a href="#/pipelines" aria-current={page === 'pipelines' ? 'page' : undefined}>Pipelines{!!news?.count && <span className="badge" title={`${plural(news.count, 'new build')} with test reports`}>{news.count}<span className="sr"> new</span></span>}</a><a href="#/cron" aria-current={page === 'cron' ? 'page' : undefined}>Cron jobs</a><a href="#/rules" aria-current={page === 'rules' ? 'page' : undefined}>Rules</a><a href="#/docs" aria-current={page === 'docs' ? 'page' : undefined}>API docs</a><a href="#/connections" aria-current={page === 'connections' ? 'page' : undefined}>Connections</a></nav>
         <button className="icon" onClick={flip} aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`} title={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`}>
           <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.700" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             {theme === 'light' ? <path d="M16.500 11.800A7 7 0 0 1 8.200 3.500a7 7 0 1 0 8.300 8.300z" /> : <><circle cx="10" cy="10" r="3.400" /><path d="M10 2v1.600M10 16.400V18M2 10h1.600M16.400 10H18M4.350 4.350l1.130 1.130M14.520 14.520l1.130 1.130M4.350 15.650l1.130-1.130M14.520 5.480l1.130-1.130" /></>}
@@ -94,7 +100,7 @@ function App() {
         <button className="button" onClick={() => setFiles([])}>Import</button>
       </header>
       <UpdateBanner status={updates.status} onOpen={() => setUpdating(true)} />
-      {page === 'runs' && id ? <RunPage key={id} id={id} /> : page === 'tests' && id ? <TestPage id={id} /> : page === 'pipelines' ? <PipelinesPage news={news} onNews={checkNews} downloads={downloads} /> : page === 'cron' ? <CronPage id={id} /> : page === 'connections' ? <ConnectionsPage updates={updates} onUpdate={() => setUpdating(true)} /> : <RunsPage key={version} news={news} arrived={arrived} onImport={() => setFiles([])} />}
+      {page === 'runs' && id ? <RunPage key={id} id={id} /> : page === 'tests' && id ? <TestPage id={id} /> : page === 'pipelines' ? <PipelinesPage news={news} onNews={checkNews} downloads={downloads} /> : page === 'cron' ? <CronPage id={id} /> : page === 'rules' ? <RulesPage area={id} /> : page === 'docs' ? <DocsPage id={id} dropped={pdfs} onTaken={() => setPdfs([])} /> : page === 'connections' ? <ConnectionsPage updates={updates} onUpdate={() => setUpdating(true)} /> : <RunsPage key={version} news={news} arrived={arrived} onImport={() => setFiles([])} />}
       {page !== 'pipelines' && <DownloadDock downloads={downloads} />}
       {updating && <UpdateDialog updates={updates} onClose={() => setUpdating(false)} />}
       {files && <ImportDialog files={files} onFiles={setFiles} onClose={() => setFiles(null)} onDone={done} />}

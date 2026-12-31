@@ -23,6 +23,15 @@ All of it is read-only. It was built from the public API documentation and teste
 
 **Before moving on:** open the Connections page on the target machine, import a few real builds, and compare a cron dashboard with what Datadog and the cluster say.
 
+## 2b. Know the domain (built)
+
+- UK investment platform rules with sources and dates, matched to failing tests by words, not AI
+- Figures checked against the date of the run
+- The user's own rules, in a file outside the project
+- API documentation read from PDFs, matched to the calls in each trace
+
+The rules need checking again after each Budget and before each 6 April. Update `server/rulebook.ts` from the sources it names, then move its date.
+
 ## 3. Match failures to Datadog
 
 - A small Playwright fixture gives each test a trace ID, sends it to our own API hosts only, and attaches it to the report
