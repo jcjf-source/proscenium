@@ -1,6 +1,6 @@
 {
   "name": "proscenium",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "private": true,
   "description": "Triage Playwright results: what failed, why, and whether it matters.",
   "type": "module",
