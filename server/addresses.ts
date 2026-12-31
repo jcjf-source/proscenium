@@ -1,6 +1,7 @@
-import { spawn, type ChildProcess } from 'node:child_process';
-import { join, sep } from 'node:path';
+import type { ChildProcess } from 'node:child_process';
+import { sep } from 'node:path';
 import { setImmediate as breathe } from 'node:timers/promises';
+import { askPlaywright } from './ask.ts';
 import { filesIn, repoTop } from './environments.ts';
 import { Follower, toAddress, type FollowOptions } from './follow.ts';
 import { clean, privateValues, RerunError, stopTree, type Place, type Project, type Reruns } from './reruns.ts';
@@ -9,7 +10,6 @@ import type { Address, AddressBook, AddressPart, TestAddresses } from '../shared
 /** What a Playwright config worked out for one environment. */
 interface Answer { projects: { name: string; baseURL: string | null }[]; vars: Record<string, string>; hidden: string[]; problem: string | null }
 const KEEP = 2 * 60_000, WAIT = 60_000, AT_ONCE = 3, MOST_FILES = 400, SCAN = 20_000;
-const reporter = join(import.meta.dirname, 'ask-reporter.mjs');
 
 /** Works out the addresses tests use: Playwright gives the finished ones, and the code shows how they're made. */
 export class Addresses {
@@ -39,20 +39,10 @@ export class Addresses {
     if (this.active >= AT_ONCE) await new Promise<void>(go => this.queue.push(go));
     this.active++;
     const { base, always = {}, folder } = this.reruns.config;
-    const env = { ...base, ...always, ...set, FORCE_COLOR: '0' };
+    const env = { ...base, ...always, ...set };
     try {
-      const said: string[] = [];
-      const answer = await new Promise<Partial<Answer> | null>((done, fail) => {
-        // The filter matches no file, so Playwright loads the config and nothing else.
-        const child = spawn(process.execPath, [project.cli, 'test', 'proscenium-only-reads-the-config', '--list', `--config=${project.config}`, `--reporter=${reporter}`], { cwd: project.folder, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
-        this.running.add(child);
-        const timer = setTimeout(() => { said.push('It took more than a minute, so it was stopped.'); stopTree(child); }, WAIT);
-        let got: Partial<Answer> | null = null;
-        child.on('message', m => { got = m as Partial<Answer>; });
-        for (const s of [child.stdout!, child.stderr!]) s.setEncoding('utf8').on('data', (t: string) => { if (said.length < 200) said.push(t); });
-        child.on('error', fail);
-        child.on('close', () => { clearTimeout(timer); this.running.delete(child); done(got); });
-      });
+      // The filter matches no file, so Playwright loads the config and nothing else.
+      const { answer, said } = await askPlaywright<Answer>({ cli: project.cli, config: project.config, cwd: project.folder, env, reporter: 'ask-reporter.mjs', args: ['proscenium-only-reads-the-config'], wait: WAIT, running: this.running });
       if (answer && Array.isArray(answer.projects)) {
         const vars = Object.fromEntries(Object.entries(answer.vars ?? {}).filter(([k, v]) => typeof v === 'string' && base[k] !== v));
         return { projects: answer.projects, vars, hidden: answer.hidden ?? [], problem: null };

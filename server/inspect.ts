@@ -101,6 +101,19 @@ export function inspect(file: string): Inspected {
   return out;
 }
 
+/** The function given to the call on a line, for a test that can't be followed to its code. */
+export function functionAt(file: string, line: number): Node | null {
+  let found: Node = null;
+  const visit = (n: Node) => {
+    if (found || n.loc.start.line > line || n.loc.end.line < line) return;
+    if (n.type === 'CallExpression' && n.loc.start.line === line) { const fn = n.arguments.findLast((a: Node) => isFn(a)); if (fn) { found = fn; return; } }
+    for (const [k, v] of Object.entries(n)) { if (SKIP.has(k) || !v || typeof v !== 'object') continue; for (const x of Array.isArray(v) ? v : [v]) if (x?.type && x.loc) visit(x); }
+  };
+  const { ast } = readCode(file);
+  if (ast) visit(ast);
+  return found;
+}
+
 /** A test's steps as text, for finding copies. `loose` leaves out the values, so the same steps with other data match. */
 export function shape(fn: Node, loose: boolean): string {
   const out: string[] = [];

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -12,12 +12,14 @@ import { setup } from './helpers.ts';
 import { files } from './made-up.ts';
 import { troubled } from './suite-fixture.ts';
 
+const modules = join(import.meta.dirname, '..', 'node_modules');
 type Done = Extract<SuiteScan, { status: 'done' }>;
 
-async function scan(t: TestContext, all: Record<string, string>, results: { file: string; path?: string[]; title: string; statuses?: string[] }[] = [], operations: Partial<ApiOperation>[] = []) {
+async function scan(t: TestContext, all: Record<string, string>, results: { file: string; path?: string[]; title: string; statuses?: string[] }[] = [], operations: Partial<ApiOperation>[] = [], installed = false) {
   const { db, dir, store } = await setup(t), folder = join(dir, 'repo');
   await mkdir(folder);
   await files(folder, all);
+  if (installed) await symlink(modules, join(folder, 'node_modules'), 'junction');
   if (results.length) {
     const specs = results.map(r => ({ title: r.title, file: r.file, line: 1, tests: [{ projectName: 'chromium', status: r.statuses?.length === 2 ? 'flaky' : 'expected', results: (r.statuses ?? ['passed']).map((status, retry) => ({ retry, status, duration: 1, startTime: '2026-12-01T09:00:00Z', errors: [], attachments: [] })) }] }));
     const suites = results.map((r, i) => ({ title: r.file, file: r.file, ...(r.path?.length ? { specs: [], suites: [{ title: r.path[0], specs: [specs[i]] }] } : { specs: [specs[i]] }) }));
@@ -98,4 +100,61 @@ test('reads file patterns and addresses with gaps', () => {
   const part = (text: string, kind: 'text' | 'unknown' = 'text') => ({ text, kind, name: 'x', file: null, line: null });
   assert.equal(endpointUrl({ parts: [part('', 'unknown'), part('/accounts/'), part('', 'unknown'), part('/holdings?x=1')] }), 'https://any.invalid/accounts/0/holdings');
   assert.equal(endpointUrl({ parts: [part('https://a.test/'), part('', 'unknown')] }), null);
+});
+
+const lines = (got: Done) => got.tests.map(x => [[...x.path, x.title].join(' › '), x.file, x.line, x.state]);
+
+test('lists what Playwright lists, however the tests are made', async t => {
+  const s = await scan(t, {
+    'package.json': '{}',
+    // An unusual config name, deep down, with its tests in another folder.
+    'apps/web/e2e/config/my.playwright.config.ts': "import { defineConfig } from '@playwright/test'; export default defineConfig({ testDir: '../../specs', testMatch: '**/*.flow.ts', projects: [{ name: 'a' }, { name: 'b' }] });",
+    'apps/web/lib/make.ts': "import { test, expect } from '@playwright/test'; export const scenario = (name: string, go: (page: any) => Promise<void>) => test(`Scenario: ${name}`, async ({ page }) => { await go(page); });\nexport const cases = JSON.parse('[\"isa\",\"sipp\"]');",
+    'apps/web/specs/a.flow.ts': "import { test, expect } from '@playwright/test'; import { cases, scenario } from '../lib/make';\nscenario('opens', async page => { await page.waitForTimeout(500); });\nfor (const c of cases) test(`buys ${c}`, async ({ page }) => { await expect(page).toHaveTitle('x'); });\ntest.describe.skip('Off', () => { test('is off', () => {}); });",
+    'apps/web/specs/not-a-test.ts': 'export {};',
+  }, [], [], true);
+  const got = await s.finish();
+  assert.deepEqual([got.listed, got.problem, got.config], [true, null, 'apps/web/e2e/config/my.playwright.config.ts']);
+  assert.deepEqual(lines(got).map(x => [x[0], x[3]]).sort(), [['Off › is off', 'skipped'], ['Scenario: opens', 'runs'], ['buys isa', 'runs'], ['buys sipp', 'runs']]);
+  assert.ok(got.tests.every(x => x.file === 'apps/web/specs/a.flow.ts'));
+  assert.equal((await s.finish()).at, got.at, 'nothing changed, so it isn’t asked again');
+});
+
+test('one broken file doesn’t hide the rest', async t => {
+  const s = await scan(t, {
+    'package.json': '{}', 'playwright.config.ts': 'export default { testDir: "tests" };',
+    'src/bad.ts': "export const x = 1; throw new Error('needs a login');",
+    'tests/good.spec.ts': "import { test, expect } from '@playwright/test'; test('is fine', () => { expect(1).toBe(1); });",
+    'tests/bad.spec.ts': "import { test, expect } from '@playwright/test'; import { x } from '../src/bad'; test('needs the broken one', () => { expect(x).toBe(1); });",
+  }, [], [], true);
+  const got = await s.finish();
+  assert.equal(got.listed, true);
+  assert.deepEqual(got.tests.map(x => x.title).sort(), ['is fine', 'needs the broken one']);
+  assert.match(got.notes.join('\n'), /couldn’t load src\/bad\.ts: .*needs a login/);
+});
+
+test('uses the editor’s variables, and lets you choose the config and environment', async t => {
+  const s = await scan(t, {
+    'package.json': '{}', '.vscode/settings.json': '{ // for the extension\n "playwright.env": { "TEAM": "dealing", }, }',
+    'playwright.config.ts': "if (!process.env.TEAM) throw new Error('TEAM is missing'); export default { testDir: 'tests', testMatch: `${process.env.TEAM}.spec.ts` };",
+    'playwright.other.config.ts': "throw new Error('password=hunter2hunter2 is wrong');",
+    'tests/dealing.spec.ts': "import { test, expect } from '@playwright/test'; test('deals', () => { expect(1).toBe(1); });",
+    'tests/more.spec.ts': "import { test, expect } from '@playwright/test'; test('is for another team', async ({ page }) => { await page.waitForTimeout(9); expect(1).toBe(1); });",
+  }, [], [], true);
+  const first = await s.finish();
+  assert.deepEqual([first.config, first.configs, first.tests.map(x => x.title)], ['playwright.config.ts', ['playwright.config.ts', 'playwright.other.config.ts'], ['deals']]);
+  assert.deepEqual(first.findings.wait, [], 'test files this config leaves out aren’t looked at');
+  s.suite.choose({ config: 'playwright.other.config.ts', environment: null });
+  const second = await s.finish();
+  assert.deepEqual([second.listed, second.config, second.tests.length], [false, 'playwright.other.config.ts', 2], 'the code is read instead');
+  assert.ok(second.problem && !second.problem.includes('hunter2'), String(second.problem));
+});
+
+test('doesn’t load the config for an environment nobody has allowed', async t => {
+  const s = await scan(t, { ...ci, 'package.json': '{}', 'playwright.config.ts': "export default { testDir: 'tests', testMatch: `${process.env.TEST_ENV ?? 'none'}.spec.ts` };",
+    'tests/none.spec.ts': "import { test } from '@playwright/test'; test('without one', () => {});", 'tests/uat.spec.ts': "import { test } from '@playwright/test'; test('for uat', () => {});" }, [], [], true);
+  const first = await s.finish();
+  assert.deepEqual([first.environment, first.tests.map(x => x.title), first.environments.map(e => e.name).sort()], [null, ['without one'], ['sit', 'uat']]);
+  s.suite.choose({ config: null, environment: first.environments.find(e => e.name === 'uat')!.id });
+  assert.deepEqual((await s.finish()).tests.map(x => x.title), ['for uat']);
 });

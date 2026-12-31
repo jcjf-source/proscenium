@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { parseEnv } from 'node:util';
 import { ImportError } from './archive.ts';
 import { filesIn, findWays, hides, named, type BuildRun, type Way, type Ways } from './environments.ts';
@@ -58,8 +58,15 @@ async function findConfigs(root: string): Promise<string[]> {
   };
   const usual = await look(root, 2, /^playwright\.config\.[cm]?[jt]s$/);
   const configs = usual.length ? usual : await look(root, 2, /^playwright.*\.config\.[cm]?[jt]s$|^playwright\.config\..+\.[cm]?[jt]s$/);
-  if (!configs.length) throw new RerunError(`There’s no Playwright config file in ${root}. Choose the folder that has it in Settings.`);
-  return configs;
+  if (configs.length) return configs;
+  const others = await everyConfig(root);
+  if (!others.length) throw new RerunError(`There’s no Playwright config file in ${root}. Choose the folder that has it in Settings.`);
+  return others;
+}
+/** Every Playwright config at any depth, most likely first, going by the same names and order as the VS Code extension. */
+async function everyConfig(root: string): Promise<string[]> {
+  const found = await filesIn(root, 12, f => /playwright.*\.config\.[cm]?[jt]s$|^playwright\.config\..+\.[cm]?[jt]s$/.test(f));
+  return found.sort((a, b) => a.split(sep).length - b.split(sep).length || basename(a).length - basename(b).length || a.localeCompare(b));
 }
 
 /** The config a pipeline named, wherever its path starts from, or the only one there is. */
@@ -75,7 +82,7 @@ function pickConfig(root: string, configs: string[], wanted: string | null): str
 }
 
 /** Finds the Playwright installed beside a config. */
-async function locate(config: string): Promise<Project> {
+export async function locate(config: string): Promise<Project> {
   const folder = dirname(config);
   const require = createRequire(join(folder, 'package.json'));
   for (const name of ['@playwright/test', 'playwright']) {
@@ -97,6 +104,9 @@ export async function privateValues(root: string, environment: string): Promise<
 
 /** Somewhere tests can go: an environment, and how to choose it. */
 export interface Place { environment: string; variant: string | null; set: Record<string, string>; project: Project; testProject: string }
+
+/** `run` is what the config may be loaded with. `set` is for reading the code, which runs nothing, so it can be a guess. */
+export interface Layout { root: string; config: string; configs: string[]; configName: string; environment: { id: string; name: string } | null; environments: { id: string; name: string }[]; run: Record<string, string>; set: Record<string, string>; names: string[] }
 
 /** Everything one rerun needs to know about where it's going. */
 interface Target { name: string; set: Record<string, string>; project: Project; testProject: string; hosts: string[]; /** Says what's wrong when the test didn't go where it was meant to. */ check: (used: string[]) => string | null }
@@ -329,15 +339,28 @@ export class Reruns {
     const allowed = this.allowed();
     return Promise.all(ways.filter(w => allowed.includes(w.environment.toLowerCase())).map(async w => ({ environment: w.environment, variant: w.variant, set: w.set, project: await locate(pickConfig(root, configs, w.config)), testProject: '' })));
   }
-  /** How the tests are set up, for reading their code. Nothing is run, so it needn't be somewhere reruns are allowed. */
-  async layout(): Promise<{ project: Project; set: Record<string, string>; names: string[] }> {
+  /** How the tests are set up, for listing them and reading their code. `choice` is what the user picked, if anything. */
+  async layout(choice: { config: string | null; environment: string | null }): Promise<Layout> {
     const root = this.config.folder;
     if (!root) throw new RerunError('Proscenium needs to know where your copy of the tests is.');
-    const configs = await findConfigs(root), [listed] = this.config.environments;
-    const ways = await findWays({ root, configs, build: null, hosts: [], project: '' }), allowed = this.allowed();
-    const way = listed ? null : ways.chooses ? ways.ways.find(w => allowed.includes(w.environment.toLowerCase())) ?? ways.ways[0] : null;
-    const config = pickConfig(root, configs, way?.config ?? null);
-    return { project: { folder: dirname(config), config, cli: '', version: '' }, set: { ...this.config.always, ...(listed?.set ?? way?.set) }, names: [...ways.names, ...this.config.environments.map(e => e.name)] };
+    if (!existsSync(root)) throw new RerunError(`The folder ${root} doesn’t exist.`);
+    const configs = await everyConfig(root);
+    if (!configs.length) throw new RerunError(`There’s no Playwright config file in ${root}. Choose the folder that has it in Settings.`);
+    const name = (path: string) => relative(root, path).split(sep).join('/');
+    const ways = await findWays({ root, configs, build: null, hosts: [], project: '' }), allowed = this.allowed(), usable = ways.chooses ? ways.ways.filter(w => !this.listed(w.environment)) : [];
+    const options = [
+      ...this.config.environments.map(e => ({ id: e.id, name: e.name, set: e.set, config: null as string | null, allowed: true })),
+      ...usable.map(w => ({ id: wayId(w), name: `${w.environment}${w.variant ? ` (${w.variant})` : ''}`, set: w.set, config: w.config, allowed: allowed.includes(w.environment.toLowerCase()) })),
+    ];
+    // Loading a config runs its code, so an environment is only used if it's allowed or someone picked it.
+    const chosen = choice.environment === 'none' ? null : options.find(o => o.id === choice.environment) ?? options.find(o => o.allowed) ?? null;
+    const wanted = (chosen ?? options[0])?.config?.replaceAll('\\', '/').replace(/^\.\//, '');
+    const config = configs.find(c => name(c) === choice.config) ?? (wanted ? configs.find(c => name(c) === wanted || name(c).endsWith(`/${wanted}`)) : undefined) ?? configs[0];
+    const always = this.config.always ?? {};
+    return {
+      root, config, configs: configs.map(name), configName: name(config), environment: chosen && { id: chosen.id, name: chosen.name }, environments: options.map(({ id, name }) => ({ id, name })),
+      run: { ...always, ...chosen?.set }, set: { ...always, ...(chosen ?? options[0])?.set }, names: [...ways.names, ...this.config.environments.map(e => e.name)],
+    };
   }
   /** Every environment tests may be run against, and the names of those that haven't been allowed. */
   async places(): Promise<{ places: Place[]; waiting: string[] }> {

@@ -5,6 +5,7 @@ import { parse, parseExpression } from '@babel/parser';
 import { parse as parseYaml } from 'yaml';
 import type { Address, AddressPart } from '../shared/types.ts';
 import { hides } from './environments.ts';
+import { same } from './listing.ts';
 
 /*
  * Follows a test's code to the addresses it opens, without running any of it.
@@ -153,6 +154,9 @@ export class Follower {
   /** What the last test reached. */
   reach: Reach = { all: new Set(), body: new Set(), marks: [], lost: [] };
   private inBody = false;
+  /** Where Playwright says tests are made, as lines in files. Finds them however they're made. */
+  declared = new Set<string>();
+  private isDeclared(node: Node, scope: Scope, args: Value[]) { return !!this.suite && args.some(a => a.k === 'fn') && this.declared.has(`${same(scope.file)}:${node.loc.start.line}`); }
 
   constructor(options: FollowOptions) {
     this.o = options;
@@ -184,6 +188,12 @@ export class Follower {
     const config = this.config(), projects = this.prop(config, 'projects', null);
     const all = [config, ...(projects.k === 'arr' ? projects.items : [])].map(c => this.prop(c, 'testMatch', null)).flatMap(v => (v.k === 'arr' ? v.items : [v]));
     return all.flatMap<string | RegExp>(v => (v.k === 'regex' ? [v.v] : v.k === 'str' && known(v) ? [known(v)!] : []));
+  }
+  /** The files each file imports, as far as they're in this folder. */
+  imports(file: string): string[] {
+    const found: string[] = [];
+    for (const n of readCode(file).ast?.body ?? []) if (n.source && n.importKind !== 'type' && n.exportKind !== 'type') { const f = this.resolveModule(n.source.value, file); if (f) found.push(f); }
+    return found;
   }
   /** The folder file names are given from. */
   get top(): string { return this.root; }
@@ -635,6 +645,7 @@ export class Follower {
       if (to) this.open('call', this.verb(own ?? given[1], 'GET'), to, fn.base, node, scope.file);
       return this.web(node, scope);
     }
+    if (this.isDeclared(node, scope, given)) return this.onTest({ k: 'test', layers: [] }, '', given, node, scope);
     if (callee.type === 'Identifier' && scope.find(callee.name) && !(fn.k === 'unknown' && fn.web)) this.reach.lost.push(callee.name);
     this.callbacks(node, given);
     return this.gap('', node, scope);
@@ -669,6 +680,7 @@ export class Follower {
     }
     const more = this.method2(on, name, args, node, scope);
     if (more) return more;
+    if (this.isDeclared(node, scope, args)) return this.onTest({ k: 'test', layers: [] }, /^(?:only|skip|fixme|fail|slow)$/.test(name) ? name : '', args, node, scope);
     if (!web && (on.k === 'inst' || on.k === 'class' || on.k === 'module' || (on.k === 'unknown' && this.isOwn(node, scope)))) this.reach.lost.push(name);
     this.callbacks(node, args);
     return lost();

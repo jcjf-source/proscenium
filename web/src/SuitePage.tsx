@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { DocCoverage, EndpointCoverage, Finding, FindingKind, SuiteScan, SuiteTest } from '../../shared/types.ts';
-import { ago, plural, useApi, when } from './api.ts';
+import { ago, api, plural, useApi, when } from './api.ts';
 import { Method } from './ApiBits.tsx';
 import { Mark, Problem } from './bits.tsx';
 
@@ -101,9 +101,19 @@ function Coverage({ scan }: { scan: Done }) {
   </>;
 }
 
+/** Which Playwright config is used, and the environment it's loaded with. Only shown when there's a choice. */
+function Choices({ scan, busy, choose }: { scan: Done; busy: boolean; choose: (config: string, environment: string) => void }) {
+  if (scan.configs.length < 2 && !scan.environments.length) return null;
+  return <div className="suite-choices">
+    {scan.configs.length > 1 && <label>Playwright config <select disabled={busy} value={scan.config} onChange={e => choose(e.target.value, scan.environment ?? 'none')}>{scan.configs.map(c => <option key={c}>{c}</option>)}</select></label>}
+    {scan.environments.length > 0 && <label>Set up for <select disabled={busy} value={scan.environment ?? 'none'} onChange={e => choose(scan.config, e.target.value)}><option value="none">No environment</option>{scan.environments.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}</select></label>}
+  </div>;
+}
+
 export function SuitePage({ tab = '' }: { tab?: string }) {
   const [tries, setTries] = useState(0);
   const [scan, setScan] = useState<Done | null>(null);
+  const [refused, setRefused] = useState<string | null>(null);
   const { data, error, reload } = useApi<SuiteScan>(`/api/suite${tries ? `?fresh=1&try=${tries}` : ''}`);
   // Only the first request asks for a new scan. The rest see how it's getting on.
   const progress = useApi<SuiteScan>(data?.status === 'scanning' ? '/api/suite' : null);
@@ -114,7 +124,11 @@ export function SuitePage({ tab = '' }: { tab?: string }) {
     const timer = setTimeout(progress.reload, 500);
     return () => clearTimeout(timer);
   }, [now]);
-  const failed = error ?? progress.error, busy = !failed && (!now || now.status === 'scanning');
+  const choose = async (config: string, environment: string) => {
+    setRefused(null);
+    try { await api('/api/suite', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ config, environment }) }); setTries(n => n + 1); } catch (e) { setRefused((e as Error).message); }
+  };
+  const failed = refused ?? error ?? progress.error, busy = !failed && (!now || now.status === 'scanning');
   const tabs: [string, string][] = scan ? [['', 'Worth a look'], ['tests', `All tests (${scan.tests.length.toLocaleString('en')})`], ['api', 'API coverage']] : [];
   const skipped = scan?.tests.filter(t => t.state === 'skipped').length ?? 0;
   return (
@@ -123,7 +137,9 @@ export function SuitePage({ tab = '' }: { tab?: string }) {
         <div><button className="button quiet" disabled={busy} onClick={() => setTries(n => n + 1)}>{busy && scan ? 'Scanning…' : 'Scan again'}</button></div></header>
       {failed && <Problem message={failed} retry={() => { reload(); progress.reload(); }} />}
       {now?.status === 'setup' && <p className="note">{now.message} <a href="#/settings">Open Settings</a></p>}
-      {busy && !scan && <div className="scan-progress" role="status"><p>Reading your tests. Nothing is being run.</p><div className="meter"><i style={{ width: `${now?.status === 'scanning' && now.total ? (now.done / now.total) * 100 : 0}%` }} /></div></div>}
+      {busy && !scan && <div className="scan-progress" role="status">{now?.status === 'scanning' && !now.asking ? <><p>Reading your tests’ code.</p><div className="meter"><i style={{ width: `${now.total ? (now.done / now.total) * 100 : 0}%` }} /></div></> : <p>Asking Playwright for your tests. It can take a minute or two for a big suite, and none of them are run.</p>}</div>}
+      {scan && now?.status !== 'setup' && <Choices scan={scan} busy={busy} choose={(c, e) => void choose(c, e)} />}
+      {scan && now?.status !== 'setup' && !scan.listed && <div className="note"><p>Playwright couldn’t list your tests, so {scan.tests.length ? 'these come from reading the code, and some may be missing' : 'Proscenium tried reading the code instead'}.{scan.environments.length > 0 && ' If your config needs an environment, choose one above.'}</p>{scan.problem && <p>Reason: <code>{scan.problem}</code>{/^(?:Error: )?Cannot find (?:module|package)/.test(scan.problem) && ' Try “npm install” in that folder, then scan again.'}</p>}</div>}
       {scan && now?.status !== 'setup' && !scan.tests.length && <p className="note">No Playwright tests were found in {scan.folder}. If they’re somewhere else, change the folder in <a href="#/settings">Settings</a>.</p>}
       {scan && now?.status !== 'setup' && scan.tests.length > 0 && <>
         <nav className="doc-bar" aria-label="Test suite">{tabs.map(([id, label]) => <a key={id} href={`#/suite${id && `/${id}`}`} aria-current={tab === id ? 'page' : undefined}>{label}</a>)}</nav>

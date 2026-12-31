@@ -341,8 +341,11 @@ export interface SuiteTest {
 export interface EndpointCoverage { method: string; path: string; title: string; page: number; tests: number[]; /** Tests that would call it, but are skipped. */ skipped: number[]; /** How many recorded tests called it, in traces from imported runs. */ recorded: number }
 export interface DocCoverage { id: string; name: string; endpoints: EndpointCoverage[]; /** Calls that fit this document but go to an address it doesn't list. */ elsewhere: { host: string; calls: number }[] }
 export interface SuiteCall { method: string | null; text: string; tests: number[] }
-export type SuiteScan = { status: 'setup'; message: string } | { status: 'scanning'; done: number; total: number } | {
-  status: 'done'; folder: string; at: number; files: number; tests: SuiteTest[];
+export type SuiteScan = { status: 'setup'; message: string } | { status: 'scanning'; /** While Playwright is being asked, there's no telling how long it'll take. */ asking: boolean; done: number; total: number } | {
+  status: 'done'; folder: string; at: number;
+  /** Whether Playwright listed the tests. If not, why, and they come from reading the code. */
+  listed: boolean; problem: string | null;
+  config: string; configs: string[]; environment: string | null; environments: { id: string; name: string }[]; files: number; tests: SuiteTest[];
   findings: Record<FindingKind, Finding[]>;
   docs: DocCoverage[];
   /** Calls that aren't in any document, and how many calls have an address that can't be known. */

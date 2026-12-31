@@ -91,7 +91,11 @@ RERUN_1_SET_BASE_URL=https://test.example.com
 
 ## Checking your test suite
 
-The **Test suite** page reads your copy of the tests and shows what's in it, what's worth a look, and which documented API endpoints your tests call. It needs `RERUN_FOLDER`, or `TEST_REPO` set to a folder. Nothing is run, and it's read again when the code changes.
+The **Test suite** page reads your copy of the tests and shows what's in it, what's worth a look, and which documented API endpoints your tests call. It needs `RERUN_FOLDER`, or `TEST_REPO` set to a folder. It's read again when the code changes.
+
+The list of tests comes from your own Playwright, the way the VS Code extension gets it, so run `npm install` there first. That loads your config and test files, but runs no tests. Variables in VS Code's `playwright.env` setting are used too. If Playwright can't give a list, the page says why and reads the code instead.
+
+If you have several configs or environments, choose which to use at the top of the page. An environment is only used without asking if reruns are already allowed on it.
 
 - **Worth a look** covers tests that check nothing, checks missing `await`, `test.only`, skipped tests, fixed waits, fragile selectors, tests with the same steps, and helpers nothing uses. Each shows the file and line, and the tests that reach it.
 - **Compared with your runs**, it also shows flaky tests with likely causes in their code, and tests missing from your 50 most recent imported runs.

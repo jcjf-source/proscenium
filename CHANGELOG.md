@@ -2,6 +2,13 @@
 
 The section for a version becomes its release notes, and is what people see in the app before they update. Keep it to plain bullet points.
 
+## 1.3.1
+
+- The Test suite page now asks your own Playwright for its tests, the way the VS Code extension does, so it finds tests however they're made. No tests are run
+- It finds Playwright configs with unusual names and in deeper folders, and uses the variables in VS Code's "playwright.env" setting
+- If there's more than one config or environment, choose which to use at the top of the page
+- A test file that won't load no longer hides the others, and the page says what went wrong
+
 ## 1.3.0
 
 - New Test suite page, which reads your copy of the tests without running anything. It lists every test, and points out ones worth a look: tests that check nothing, checks that aren't waited for, test.only left in, skipped tests, fixed waits, fragile selectors, tests with the same steps, and helpers nothing uses
