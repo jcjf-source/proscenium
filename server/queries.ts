@@ -9,7 +9,7 @@ function toRun(r: Row): RunSummary {
   return {
     id: r.id, name: r.name, startedAt: r.started_at, durationMs: r.duration_ms, source: r.source, files: JSON.parse(r.files), branch: r.branch, commit: r.commit_sha,
     playwrightVersion: r.pw_version, isSample: !!r.is_sample, warnings: JSON.parse(r.warnings), globalErrors: JSON.parse(r.global_errors),
-    counts: { passed: r.passed ?? 0, failed: r.failed ?? 0, flaky: r.flaky ?? 0, skipped: r.skipped ?? 0 } satisfies Counts, causes: r.causes ?? 0, sourceUrl: r.source_url ?? null, rerunOf: r.rerun_of ?? null,
+    counts: { passed: r.passed ?? 0, failed: r.failed ?? 0, flaky: r.flaky ?? 0, skipped: r.skipped ?? 0 } satisfies Counts, causes: r.causes ?? 0, sourceUrl: r.source_url ?? null, rerunOf: r.rerun_of ?? null, links: r.links ? String(r.links).split(',') : [],
   };
 }
 const toTest = (t: Row): TestSummary => ({
@@ -18,7 +18,7 @@ const toTest = (t: Row): TestSummary => ({
 
 const toText = (t: Row): TestText => ({ file: t.file, path: JSON.parse(t.path), title: t.title, message: t.message });
 
-const RUNS = `SELECT r.*, c.* FROM runs r LEFT JOIN (
+const RUNS = `SELECT r.*, c.*, (SELECT group_concat(link) FROM run_links l WHERE l.run_id = r.id) links FROM runs r LEFT JOIN (
   SELECT run_id, SUM(outcome='passed') passed, SUM(outcome='failed') failed, SUM(outcome='flaky') flaky, SUM(outcome='skipped') skipped, COUNT(DISTINCT fingerprint) causes FROM tests GROUP BY run_id
 ) c ON c.run_id = r.id`;
 

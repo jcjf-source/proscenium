@@ -20,6 +20,8 @@ export interface RunSummary {
   globalErrors: string[];
   counts: Counts;
   causes: number;
+  /** The pipelines on the Pipelines page that this came from. */
+  links: string[];
   /** The build this came from, when it was downloaded from Azure DevOps. */
   sourceUrl: string | null;
 }
@@ -87,7 +89,54 @@ export interface Check { id: string; group: string; label: string; status: Check
 
 export interface ImportResult { runs: { id: string; name: string }[] }
 
-export interface PipelineSource { id: string; url: string; label: string; origin: 'env' | 'app'; error: string | null }
+export interface PipelineSource {
+  id: string; url: string; origin: 'env' | 'app'; error: string | null;
+  kind: 'project' | 'pipeline' | 'build' | 'repo' | 'pull' | null;
+  /** What it's called unless someone names it. */
+  label: string;
+  /** The name to show: the user's own, or the label. */
+  name: string;
+}
+/** One thing a pasted link turned out to be. */
+export interface PipelineFound {
+  url: string; name: string; kind: PipelineSource['kind']; error: string | null; known: boolean;
+  /** For a project or repository, the pipelines in it. */
+  pipelines: { url: string; name: string; folder: string | null; lastRun: number | null; known: boolean }[] | null;
+}
+export interface BuildStatus {
+  id: number; number: string; pipeline: string; branch: string | null; result: string; finishedAt: number | null; url: string;
+  /** Whether it seems to hold a test report. Null when that isn't known. */
+  report: boolean | null; size: number | null; isNew: boolean;
+  run: { id: string; counts: Counts } | null;
+}
+export interface PipelineStatus extends PipelineSource {
+  /** False until Azure DevOps has answered for this one. */
+  checked: boolean; problem: string | null; newCount: number;
+  /** Newest first. */
+  builds: BuildStatus[];
+  /** The newest results imported from it. */
+  lastRun: { id: string; name: string; startedAt: number; counts: Counts } | null;
+}
+export interface PipelineOverview { checking: boolean; checkedAt: number | null; newCount: number; pipelines: PipelineStatus[] }
+
+export type TileType = 'pipelines' | 'failing' | 'trend' | 'flaky' | 'runs' | 'cron' | 'areas' | 'coming';
+export interface Tile {
+  id: string; type: TileType;
+  /** Columns out of 6. */
+  width: 2 | 3 | 4 | 6;
+  title: string | null;
+  /** The pipelines it covers, or all of them when empty. */
+  pipelines: string[];
+  days: 7 | 14 | 30 | 90;
+  /** The cron dashboard it shows. */
+  cron: string | null;
+}
+export interface FailingView {
+  runs: { id: string; name: string; startedAt: number }[];
+  items: { fingerprint: string; headline: string; tests: number; /** Runs in a row it has failed in, up to this one. */ streak: number; isNew: boolean; where: { runId: string; name: string; tests: number; testId: number; title: string }[] }[];
+}
+export interface FlakyView { runs: number; tests: { testId: number; title: string; file: string; project: string; runs: number; flaky: number; failed: number }[] }
+export interface AreaTotal { id: string; name: string; failed: number; flaky: number; where: { runId: string; name: string }[] }
 /** Builds with test reports that haven't been imported, and finished since the Pipelines page last listed them. */
 export interface PipelineNews { count: number; latest: number | null; problem: string | null }
 export interface PipelineArtifact { name: string; size: number | null; wanted: boolean; tooBig: boolean }

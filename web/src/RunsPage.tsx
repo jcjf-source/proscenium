@@ -1,18 +1,13 @@
 import { useEffect, useState } from 'react';
-import type { PipelineNews, RunSummary } from '../../shared/types.ts';
-import { ago, api, duration, plural, sourceLabel, useApi, when } from './api.ts';
+import type { PipelineStatus, RunSummary } from '../../shared/types.ts';
+import { api, duration, plural, sourceLabel, useApi, when } from './api.ts';
 import { CountsBar, Mark, Problem, testCount } from './bits.tsx';
 import { HistoryChart } from './History.tsx';
 
-function News({ news }: { news: PipelineNews | null }) {
-  if (news?.count) return <p className="note news"><span>{plural(news.count, 'new build')} with test reports in Azure DevOps{news.latest && `, ${news.count > 1 ? 'the latest ' : ''}finished ${ago(news.latest)}`}.</span> <a href="#/pipelines">See {news.count === 1 ? 'it' : 'them'} in Pipelines</a></p>;
-  if (news?.problem) return <p className="note news"><span>Couldn’t check for new builds. {news.problem}</span> <a href="#/pipelines">Open Pipelines</a></p>;
-  return null;
-}
-
-export function RunsPage({ news, arrived, onImport }: { news: PipelineNews | null; arrived: string; onImport: () => void }) {
+export function RunsPage({ pipelines, arrived, onImport }: { pipelines: PipelineStatus[]; arrived: string; onImport: () => void }) {
   const { data: runs, error, reload } = useApi<RunSummary[]>('/api/runs');
   useEffect(() => { if (arrived) reload(); }, [arrived, reload]);
+  const [from, setFrom] = useState('');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const samples = async (method: 'POST' | 'DELETE') => {
@@ -24,35 +19,25 @@ export function RunsPage({ news, arrived, onImport }: { news: PipelineNews | nul
   if (!runs) return <main className="page" aria-busy="true" />;
 
   if (!runs.length) return (
-    <main className="empty">
-      <svg width="100%" height="100%" aria-hidden="true">
-        <defs>
-          <pattern id="cells" width="44" height="44" patternUnits="userSpaceOnUse"><rect x="4" y="4" width="36" height="36" rx="9" className="cell" /></pattern>
-          <radialGradient id="clear" cx="0.5" cy="0.46" r="0.62"><stop offset="0.42" stopColor="#000" /><stop offset="1" stopColor="#fff" /></radialGradient>
-          <mask id="edges"><rect width="100%" height="100%" fill="url(#clear)" /></mask>
-        </defs>
-        <g mask="url(#edges)"><rect width="100%" height="100%" fill="url(#cells)" />{[[2, 3], [3, 3], [2, 4], [5, 14], [27, 2], [28, 12], [28, 13], [29, 13]].map(([x, y]) => <rect key={`${x},${y}`} x={x * 44 + 4} y={y * 44 + 4} width="36" height="36" rx="9" className="bad" />)}{[[1, 11], [30, 6], [24, 17]].map(([x, y]) => <rect key={`${x},${y}`} x={x * 44 + 7} y={y * 44 + 7} width="30" height="30" rx="7" className="wobbly" />)}</g>
-      </svg>
-      <div>
-        <h1>Drop in a Playwright report</h1>
-        <p>Proscenium groups failures that share an error, so you can see what broke without reading every one. It takes blob, HTML and JSON reports, and zips with any of them inside.</p>
-        <p className="actions"><button className="button large" onClick={onImport}>Choose files</button><button className="button quiet large" disabled={busy} onClick={() => void samples('POST')}>{busy ? 'Loading samples…' : 'Try it with sample runs'}</button></p>
-        {problem && <p className="error" role="alert">{problem}</p>}
-        <News news={news} />
-      </div>
+    <main className="page">
+      <header className="page-head"><h1>No runs yet</h1><p>Results appear here once you import a build from <a href="#/pipelines">Pipelines</a>. You can also import a report file: blob, HTML or JSON, or a zip with any of them inside.</p></header>
+      <p className="row"><button className="button" onClick={onImport}>Import a report file</button><button className="button quiet" disabled={busy} onClick={() => void samples('POST')}>{busy ? 'Loading samples…' : 'Load sample runs'}</button></p>
+      {problem && <p className="error" role="alert">{problem}</p>}
     </main>
   );
 
+  const used = pipelines.filter(p => runs.some(r => r.links.includes(p.id)));
+  const only = used.find(p => p.id === from);
+  const shown = only ? runs.filter(r => r.links.includes(only.id)) : runs;
   const hasSamples = runs.some(r => r.isSample);
   return (
     <main className="page">
-      <header className="page-head"><h1>Runs</h1>{hasSamples && <p>Sample runs from a made-up outdoor shop are included. <button className="link" disabled={busy} onClick={() => void samples('DELETE')}>Remove samples</button></p>}</header>
-      <News news={news} />
+      <header className="page-head split"><div><h1>Runs</h1>{hasSamples && <p>Sample runs from a made-up outdoor shop are included. <button className="link" disabled={busy} onClick={() => void samples('DELETE')}>Remove samples</button></p>}</div><div>{used.length > 0 && <select aria-label="Pipeline" value={only?.id ?? ''} onChange={e => setFrom(e.target.value)}><option value="">All pipelines</option>{used.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}<button className="button quiet" onClick={onImport}>Import a report file</button></div></header>
       {problem && <p className="error" role="alert">{problem}</p>}
-      {runs.length > 1 && <HistoryChart runs={runs} />}
+      {shown.length > 1 && <HistoryChart runs={shown} />}
       <table className="runs">
         <thead><tr><th>Run</th><th>Branch</th><th className="wide">Results</th><th className="num">Failed</th><th className="num">Flaky</th><th className="num">Patterns</th><th>Started</th></tr></thead>
-        <tbody>{runs.map(r => (
+        <tbody>{shown.map(r => (
           <tr key={r.id} onClick={e => { if (!(e.target as Element).closest('a')) location.hash = `#/runs/${r.id}`; }}>
             <td><a href={`#/runs/${r.id}`}>{r.name}</a><small>{testCount(r.counts)} in {duration(r.durationMs)} · {sourceLabel[r.source]}{r.isSample && ' · Sample'}</small></td>
             <td>{r.branch ? <code>{r.branch}</code> : <span className="faint">Unknown</span>}</td>
@@ -64,7 +49,7 @@ export function RunsPage({ news, arrived, onImport }: { news: PipelineNews | nul
           </tr>))}
         </tbody>
       </table>
-      <p className="faint">{plural(runs.length, 'run')}. Drop a report anywhere to add another.</p>
+      <p className="faint">{plural(shown.length, 'run')}.</p>
     </main>
   );
 }

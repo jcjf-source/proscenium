@@ -1,14 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { AdoClient, AdoError, type Az, type Fetcher } from './ado.ts';
+import { AdoClient, AdoError, aFewAtATime, type Az, type Fetcher, type RecentBuild } from './ado.ts';
 import { ImportError, NoReportError } from './archive.ts';
 import { Datadog, readDashboard } from './datadog.ts';
 import type { Config } from './env.ts';
 import type { Store } from './ingest.ts';
 import { LinkError, parseAdoLink, parseRepo, type AdoLink } from './links.ts';
 import { TestRepo } from './repo.ts';
-import type { CronDashboard, CronSource, CronView, Download, PipelineBuild, PipelineNews, PipelineSource } from '../shared/types.ts';
+import type { CronDashboard, CronSource, CronView, Download, PipelineBuild, PipelineFound, PipelineNews, PipelineOverview, PipelineSource } from '../shared/types.ts';
 
 export interface Deps { fetch?: Fetcher; az?: Az }
 interface Job extends Omit<Download, 'bytesPerSecond' | 'secondsLeft'> { external: string; cancel: AbortController; moved: number; samples: [at: number, moved: number][] }
@@ -24,6 +24,11 @@ function label(link: AdoLink) {
   return `${link.project}: ${names[target.kind].toLowerCase()} ${target.kind === 'repo' ? target.name : target.id}`;
 }
 
+/** How many pasted links to look at in one go. */
+const MOST_LINKS = 50;
+/** The same for any two links to one thing, however each was copied. */
+const targetOf = ({ base, project, target }: AdoLink) => `${base}/${project}/${target.kind}/${'id' in target ? target.id : 'name' in target ? target.name : ''}`.toLowerCase();
+
 /** Everything the app reads from outside this machine. */
 export class Connections {
   readonly ado: AdoClient;
@@ -31,8 +36,9 @@ export class Connections {
   readonly repo: { ok: TestRepo } | { problem: string } | null;
   private readonly config: Config;
   private readonly store: Store;
-  private found = new Map<string, { external: string; finishedAt: number }[]>();
-  private problem: string | null = null;
+  private found = new Map<string, RecentBuild[]>();
+  private problems = new Map<string, string>();
+  private checkedAt: number | null = null;
   private nextCheck = 0;
   private checking: Promise<void> | null = null;
   private jobs = new Map<string, Job>();
@@ -60,8 +66,9 @@ export class Connections {
   }
 
   sources(): PipelineSource[] {
+    const names = new Map(this.store.db.prepare('SELECT link, name FROM pipeline_names').all().map(r => [String(r.link), String(r.name)]));
     return this.links().map(l => {
-      try { return { ...l, label: label(parseAdoLink(l.url)), error: null }; } catch (e) { return { ...l, label: l.url, error: (e as Error).message }; }
+      try { const link = parseAdoLink(l.url); return { ...l, kind: link.target.kind, label: label(link), name: names.get(l.id) ?? label(link), error: null }; } catch (e) { return { ...l, kind: null, label: l.url, name: names.get(l.id) ?? l.url, error: (e as Error).message }; }
     });
   }
 
@@ -75,15 +82,57 @@ export class Connections {
   addLinks(urls: string[]): string[] {
     if (!urls.length) throw new AdoError('Paste a link from Azure DevOps.');
     const known = new Set(this.links().map(l => l.id));
-    const links = urls.map(u => {
-      const link = parseAdoLink(u);
-      const { hostname } = new URL(link.url);
-      if (!this.ado.allowed(hostname)) throw new AdoError(`${hostname} isn’t an Azure DevOps address. For your own server, add the link to ADO_LINKS in .env instead.`);
-      return link.url;
-    });
+    const links = urls.map(u => this.readable(u).url);
     const add = this.store.db.prepare('INSERT OR IGNORE INTO ado_links (url, added_at) VALUES (?, ?)');
     for (const url of links) if (!known.has(idOf(url))) add.run(url, Date.now());
+    this.nextCheck = 0;
     return links.map(idOf);
+  }
+
+  private readable(url: string): AdoLink {
+    const link = parseAdoLink(url);
+    const { hostname } = new URL(link.url);
+    if (!this.ado.allowed(hostname)) throw new AdoError(`${hostname} isn’t an Azure DevOps address. For your own server, add the link to ADO_LINKS in .env instead.`);
+    return link;
+  }
+
+  /** Finds out what pasted links are, and which pipelines a project has, without adding anything. */
+  async look(urls: string[]): Promise<PipelineFound[]> {
+    if (!urls.length) throw new AdoError('Paste a link from Azure DevOps.');
+    if (urls.length > MOST_LINKS) throw new AdoError(`Paste up to ${MOST_LINKS} links at a time.`);
+    const known = new Set(this.links().flatMap(l => { try { return [targetOf(parseAdoLink(l.url))]; } catch { return []; } }));
+    const out: PipelineFound[] = new Array(urls.length);
+    await aFewAtATime(urls, async (url, i) => {
+      try {
+        const link = this.readable(url);
+        const { kind } = link.target;
+        // One spelling for each pipeline, so the same one pasted alone and found in its project is recognised.
+        const pipelineUrl = (id: number) => `${link.base}/${encodeURIComponent(link.project)}/_build?definitionId=${id}`;
+        const found = { url: link.target.kind === 'pipeline' ? pipelineUrl(link.target.id) : link.url, kind, error: null, known: known.has(targetOf(link)) };
+        if (kind !== 'project' && kind !== 'repo') {
+          const name = (await this.ado.describe(link)).replace(/^Pipeline /, '');
+          out[i] = { ...found, name, pipelines: null };
+          return;
+        }
+        const pipelines = (await this.ado.pipelines(link)).map(({ id, name, folder, lastRun }) => {
+          const own: AdoLink = { ...link, url: pipelineUrl(id), target: { kind: 'pipeline', id } };
+          return { url: own.url, name, folder, lastRun, known: known.has(targetOf(own)) };
+        });
+        out[i] = { ...found, name: kind === 'repo' ? link.target.name : link.project, pipelines };
+      } catch (e) {
+        if (!(e instanceof AdoError || e instanceof LinkError)) throw e;
+        out[i] = { url, name: url, kind: null, error: `${e.message} ${e instanceof AdoError ? e.fix : ''}`.trim(), known: false, pipelines: null };
+      }
+    }, 3);
+    return out;
+  }
+
+  /** Names a pipeline. An empty name goes back to the usual one. */
+  rename(id: string, name: string) {
+    if (!this.links().some(l => l.id === id)) throw new AdoError('This pipeline has been removed.');
+    const clean = name.trim().replace(/\s+/g, ' ').slice(0, 80);
+    if (clean) this.store.db.prepare('INSERT INTO pipeline_names (link, name) VALUES (?, ?) ON CONFLICT(link) DO UPDATE SET name = excluded.name').run(id, clean);
+    else this.store.db.prepare('DELETE FROM pipeline_names WHERE link = ?').run(id);
   }
 
   removeLink(id: string) {
@@ -91,7 +140,9 @@ export class Connections {
     if (found?.origin === 'env') throw new AdoError('This link comes from .env, so remove it there.');
     if (!found) return;
     this.store.db.prepare('DELETE FROM ado_links WHERE url = ?').run(found.url);
-    this.store.db.prepare('DELETE FROM ado_seen WHERE link = ?').run(id);
+    for (const table of ['ado_seen', 'pipeline_names', 'run_links']) this.store.db.prepare(`DELETE FROM ${table} WHERE link = ?`).run(id);
+    this.found.delete(id);
+    this.problems.delete(id);
   }
 
   async builds(id: string): Promise<PipelineBuild[]> {
@@ -110,28 +161,78 @@ export class Connections {
     this.store.db.prepare('INSERT INTO ado_seen (link, until) VALUES (?, ?) ON CONFLICT(link) DO UPDATE SET until = max(until, excluded.until)').run(id, until);
   }
 
-  /** What has turned up since the Pipelines page was last open. Asks Azure DevOps at most every few minutes, and downloads nothing. */
+  /** What has turned up since each pipeline was last looked at. Asks Azure DevOps at most every few minutes, and downloads nothing. */
   async news(): Promise<PipelineNews> {
-    if (Date.now() >= this.nextCheck) await (this.checking ??= this.check().finally(() => { this.checking = null; }));
+    if (Date.now() >= this.nextCheck) await this.refresh();
     const imported = this.store.db.prepare('SELECT 1 FROM runs WHERE external_id = ?');
     const fresh = new Map<string, number>();
-    for (const { id } of this.links()) for (const b of this.found.get(id) ?? []) if (b.finishedAt > (this.seen(id) ?? 0) && !imported.get(b.external)) fresh.set(b.external, b.finishedAt);
-    return { count: fresh.size, latest: fresh.size ? Math.max(...fresh.values()) : null, problem: this.problem };
+    for (const { id } of this.links()) for (const b of this.found.get(id) ?? []) if (b.report && (b.finishedAt ?? 0) > (this.seen(id) ?? 0) && !imported.get(b.external)) fresh.set(b.external, b.finishedAt!);
+    return { count: fresh.size, latest: fresh.size ? Math.max(...fresh.values()) : null, problem: [...this.problems.values()][0] ?? null };
+  }
+
+  private refresh() { return this.checking ??= this.check().finally(() => { this.checking = null; }); }
+
+  /** Where every pipeline stands. Answers straight away with what's known, and asks Azure DevOps again in the background when that's old. */
+  overview(now = false): PipelineOverview {
+    if (now || Date.now() >= this.nextCheck) this.refresh().catch(console.error);
+    const { db } = this.store;
+    const count = `SELECT SUM(outcome='passed') passed, SUM(outcome='failed') failed, SUM(outcome='flaky') flaky, SUM(outcome='skipped') skipped FROM tests WHERE run_id = ?`;
+    const countsOf = (run: string) => { const c = db.prepare(count).get(run)!; return { passed: Number(c.passed ?? 0), failed: Number(c.failed ?? 0), flaky: Number(c.flaky ?? 0), skipped: Number(c.skipped ?? 0) }; };
+    const imported = db.prepare('SELECT id FROM runs WHERE external_id = ?');
+    const last = db.prepare('SELECT r.id, r.name, r.started_at FROM runs r JOIN run_links l ON l.run_id = r.id WHERE l.link = ? ORDER BY r.started_at DESC, r.imported_at DESC LIMIT 1');
+    const fresh = new Set<string>();
+    const pipelines = this.sources().map(s => {
+      const seen = this.seen(s.id) ?? 0;
+      // A pipeline's own link shows every build, as one that broke before its tests ran still matters. Wider links hold unrelated pipelines.
+      const all = (this.found.get(s.id) ?? []).filter(b => s.kind === 'pipeline' || s.kind === 'build' || b.report || imported.get(b.external));
+      const builds = all.map(b => {
+        const id = imported.get(b.external)?.id as string | undefined;
+        const isNew = !id && !!b.report && (b.finishedAt ?? 0) > seen;
+        if (isNew) fresh.add(b.external);
+        return { id: b.id, number: b.number, pipeline: b.pipeline, branch: b.branch, result: b.result, finishedAt: b.finishedAt, url: b.url, report: b.report, size: b.size, isNew, run: id ? { id, counts: countsOf(id) } : null };
+      });
+      const run = last.get(s.id);
+      return {
+        ...s, checked: this.found.has(s.id) || this.problems.has(s.id) || !!s.error, problem: this.problems.get(s.id) ?? null, newCount: builds.filter(b => b.isNew).length, builds: builds.slice(0, 12),
+        lastRun: run ? { id: String(run.id), name: String(run.name), startedAt: Number(run.started_at), counts: countsOf(String(run.id)) } : null,
+      };
+    });
+    return { checking: !!this.checking, checkedAt: this.checkedAt, newCount: fresh.size, pipelines };
+  }
+
+  /** Stops counting everything found so far as new. */
+  markAllSeen() {
+    for (const [id, builds] of this.found) if (builds.length) this.markSeen(id, Math.max(...builds.map(b => b.finishedAt ?? 0)));
+  }
+
+  /** Ties imported builds to every pipeline they belong to, including ones added since. */
+  private tie(id: string) {
+    const add = this.store.db.prepare('INSERT OR IGNORE INTO run_links (run_id, link) SELECT id, ? FROM runs WHERE external_id = ?');
+    for (const b of this.found.get(id) ?? []) add.run(id, b.external);
   }
 
   private async check() {
-    const problems: string[] = [];
-    for (const { id, url } of this.links()) {
+    // Set first, so a pipeline added while this runs is still picked up next time.
+    this.nextCheck = Date.now() + CHECK_EVERY;
+    await aFewAtATime(this.links(), async ({ id, url, origin }) => {
       let link: AdoLink;
       // The Pipelines page explains links that can't be read.
-      try { link = parseAdoLink(url); } catch { continue; }
-      try { this.found.set(id, await this.ado.finishedSince(link, this.seen(id) ?? 0)); } catch (e) {
+      try { link = parseAdoLink(url); } catch { return; }
+      try {
+        const builds = await this.ado.recent(link, this.seen(id) ?? 0);
+        if (!this.links().some(l => l.id === id)) return;
+        this.found.set(id, builds);
+        this.problems.delete(id);
+        this.tie(id);
+        // Builds from before a pipeline was added aren't news.
+        if (origin === 'app' && this.seen(id) === null && builds.length) this.markSeen(id, Math.max(...builds.map(b => b.finishedAt ?? 0)));
+      } catch (e) {
         if (!(e instanceof AdoError)) console.error(e);
-        problems.push(e instanceof AdoError ? `${e.message} ${e.fix}`.trim() : 'Something went wrong. The terminal running Proscenium has the details.');
+        this.problems.set(id, e instanceof AdoError ? `${e.message} ${e.fix}`.trim() : 'Something went wrong. The terminal running Proscenium has the details.');
       }
-    }
-    this.problem = problems[0] ?? null;
-    this.nextCheck = Date.now() + (problems.length ? RETRY_AFTER : CHECK_EVERY);
+    }, 2);
+    this.checkedAt = Date.now();
+    if (this.problems.size) this.nextCheck = Math.min(this.nextCheck, Date.now() + RETRY_AFTER);
   }
 
   /** Adds builds to the queue, skipping any already in it or imported. They carry on whichever page is open. */
@@ -144,9 +245,14 @@ export class Connections {
       const now = this.jobs.get(id);
       if ((now && now.state !== 'failed') || imported.get(external)) continue;
       this.jobs.delete(id);
-      this.jobs.set(id, { id, external, source, build, title: this.titles.get(external) ?? `Build ${build}`, state: 'waiting', files: [], error: null, runId: null, cancel: new AbortController(), moved: 0, samples: [] });
+      this.jobs.set(id, { id, external, source, build, title: this.titleOf(source, external) ?? `Build ${build}`, state: 'waiting', files: [], error: null, runId: null, cancel: new AbortController(), moved: 0, samples: [] });
     }
     void this.work();
+  }
+
+  private titleOf(source: string, external: string): string | null {
+    const b = this.found.get(source)?.find(x => x.external === external);
+    return b ? `${this.givenName(source) ?? b.pipeline} ${b.number}` : this.titles.get(external) ?? null;
   }
 
   get busy() { return [...this.jobs.values()].some(j => j.state !== 'done' && j.state !== 'failed'); }
@@ -198,8 +304,10 @@ export class Connections {
           while (job.samples[0][0] < now - SPEED_WINDOW * 2) job.samples.shift();
         },
       }, (files, b, warnings) => this.store.import(files, work, {
-        name: `${b.pipeline} ${b.number}`, branch: b.branch ?? undefined, commit: b.commit ?? undefined, externalId: job.external, sourceUrl: b.url, warnings, skipEmpty: true,
+        name: `${this.givenName(job.source) ?? b.pipeline} ${b.number}`, branch: b.branch ?? undefined, commit: b.commit ?? undefined, externalId: job.external, sourceUrl: b.url, warnings, skipEmpty: true,
       }), e => e instanceof NoReportError);
+      this.store.db.prepare('INSERT OR IGNORE INTO run_links (run_id, link) VALUES (?, ?)').run(run.id, job.source);
+      for (const { id } of this.links()) this.tie(id);
       result = { state: 'done', runId: run.id, title: run.name };
     } catch (e) {
       const known = e instanceof ImportError || e instanceof LinkError;
@@ -208,6 +316,12 @@ export class Connections {
     } finally { await rm(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => { /* cleared at the next start */ }); }
     // Only say so once the space is free again.
     Object.assign(job, result);
+  }
+
+  /** The user's name for a link to a single pipeline. Wider links hold several, so their builds keep their own names. */
+  private givenName(id: string): string | null {
+    const s = this.sources().find(x => x.id === id);
+    return s?.kind === 'pipeline' && s.name !== s.label ? s.name : null;
   }
 
   /** Shows what one source would add to a dashboard, before it's saved. */

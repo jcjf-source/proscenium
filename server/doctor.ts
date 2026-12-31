@@ -45,7 +45,7 @@ async function checkAdo(connections: Connections): Promise<Check[]> {
     return [{ id: 'ado-auth', group, label: 'Sign-in', status: 'fail', detail: (e as AdoError).message, fix: (e as AdoError).fix }];
   }
   return Promise.all(sources.map(async (s): Promise<Check> => {
-    const base = { id: `ado-${s.id}`, group, label: s.label };
+    const base = { id: `ado-${s.id}`, group, label: s.name };
     if (s.error) return { ...base, label: 'Link', status: 'fail', detail: s.error, fix: 'Copy the link again from Azure DevOps.' };
     try { return { ...base, status: 'ok', detail: `${await connections.ado.describe(connections.link(s.id))} can be read.` }; } catch (e) {
       if (!(e instanceof AdoError)) throw e;

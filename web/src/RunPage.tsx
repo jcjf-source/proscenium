@@ -19,14 +19,14 @@ function CauseHistory({ cause }: { cause: Cause }) {
 
 const tested = (c: Cause) => [c.failed && `${c.failed} failed`, c.flaky && `${c.flaky} flaky`].filter(Boolean).join(', ');
 
-export function RunPage({ id }: { id: string }) {
+export function RunPage({ id, pattern }: { id: string; pattern?: string }) {
   const { data, error, reload } = useApi<RunDetail>(`/api/runs/${id}`);
-  const [picked, setPicked] = useState<string | null | undefined>(undefined);
+  const [picked, setPicked] = useState<string | null | undefined>(pattern);
   const [query, setQuery] = useState('');
   const [only, setOnly] = useState<Outcome | 'all'>('all');
   const [project, setProject] = useState('');
   const [limit, setLimit] = useState(100);
-  const [everyPattern, setEveryPattern] = useState(false);
+  const [everyPattern, setEveryPattern] = useState(!!pattern);
   const [problem, setProblem] = useState<string | null>(null);
 
   const tests = data?.tests;
@@ -48,7 +48,7 @@ export function RunPage({ id }: { id: string }) {
   const title = failed ? `${plural(failed, 'failure')}, ${plural(causes.filter(c => c.failed).length, 'pattern')}` : flaky ? `No failures, ${flaky} flaky` : 'No failures';
   const remove = async () => {
     if (!confirm(`Delete "${run.name}" from Proscenium? The original report files aren’t affected.`)) return;
-    try { await api(`/api/runs/${run.id}`, { method: 'DELETE' }); location.hash = '#/'; } catch (e) { setProblem((e as Error).message); }
+    try { await api(`/api/runs/${run.id}`, { method: 'DELETE' }); location.hash = '#/runs'; } catch (e) { setProblem((e as Error).message); }
   };
 
   return (

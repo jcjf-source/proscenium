@@ -1,10 +1,15 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
-import type { PipelineBuild, PipelineNews, PipelineSource } from '../../shared/types.ts';
+import type { PipelineBuild, PipelineSource, PipelineStatus, RunSummary } from '../../shared/types.ts';
+import { AddPipelines, AddPipelinesDialog } from './AddPipelines.tsx';
 import { ago, api, plural, size, useApi } from './api.ts';
 import { Problem } from './bits.tsx';
+import { StatusDot } from './CronPage.tsx';
 import { DownloadProgress, type Downloads } from './Downloads.tsx';
+import { HistoryChart } from './History.tsx';
+import { ImportLatest, PipelineRows } from './PipelineRows.tsx';
+import { standing, type Pipelines } from './pipelines.ts';
 
-function Source({ source, downloads, runs, newCount, onNews, onRemoved }: { source: PipelineSource; downloads: Downloads; runs: Record<string, string>; newCount: number | null; onNews: () => void; onRemoved: () => void }) {
+function Source({ source, downloads, runs, newCount, onNews }: { source: PipelineSource; downloads: Downloads; runs: Record<string, string>; newCount: number | null; onNews: () => void }) {
   const { data, error, reload } = useApi<PipelineBuild[]>(`/api/pipelines/${source.id}/builds`);
   const [all, setAll] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -34,12 +39,11 @@ function Source({ source, downloads, runs, newCount, onNews, onRemoved }: { sour
   const waiting = useful.filter(b => !runOf(b) && !jobOf(b));
   const weigh = (builds: PipelineBuild[]) => { const sizes = builds.flatMap(b => b.artifacts.filter(a => a.wanted && !a.tooBig).map(a => a.size)); return sizes.length && sizes.every(n => n !== null) ? sizes.reduce((sum, n) => sum + n, 0) : null; };
   const weight = weigh(waiting);
-  const remove = async () => { try { await api(`/api/pipelines/${source.id}`, { method: 'DELETE' }); onRemoved(); } catch (e) { setProblem((e as Error).message); } };
 
   return (
     <section className="source">
       <header>
-        <div><h2>{source.label}</h2>{!source.error && <a className="link" href={/^https?:/.test(source.url) ? source.url : `https://dev.azure.com/${source.url}`} target="_blank" rel="noreferrer">Open in Azure DevOps</a>}{source.origin === 'app' && <button className="link" onClick={() => void remove()}>Remove link</button>}</div>
+        <h2>Builds</h2>
         <div>{waiting.length > 0 && <button className="button" onClick={() => void start([...waiting].reverse())}>Import {waiting.length === 1 ? '1 build' : `all ${waiting.length} builds`}{weight !== null && <small>{size(weight)}</small>}</button>}{!source.error && <button className="button quiet" onClick={reload}>Refresh</button>}</div>
       </header>
       {problem && <p className="error" role="alert">{problem}</p>}
@@ -73,7 +77,29 @@ function Source({ source, downloads, runs, newCount, onNews, onRemoved }: { sour
   );
 }
 
-export function PipelinesPage({ news, onNews, downloads }: { news: PipelineNews | null; onNews: () => void; downloads: Downloads }) {
+function PipelinePage({ pipeline: p, pipelines, downloads, runs }: { pipeline: PipelineStatus; pipelines: Pipelines; downloads: Downloads; runs: Record<string, string> }) {
+  const { data: every } = useApi<RunSummary[]>(`/api/runs?${p.lastRun?.id ?? ''}`);
+  const [name, setName] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const act = async (work: () => Promise<unknown>) => { setProblem(null); try { await work(); } catch (e) { setProblem((e as Error).message); } };
+  const rename = () => act(async () => { await api(`/api/pipelines/${p.id}`, { method: 'PUT', body: JSON.stringify({ name }) }); setName(null); pipelines.reload(); });
+  const remove = () => { if (confirm(`Remove “${p.name}” from Proscenium? Runs you’ve imported are kept, and nothing in Azure DevOps changes.`)) void act(async () => { await api(`/api/pipelines/${p.id}`, { method: 'DELETE' }); pipelines.reload(); location.hash = '#/pipelines'; }); };
+  const s = standing(p);
+  const own = every?.filter(r => r.links.includes(p.id)) ?? [];
+  return <main className="page">
+    <nav className="crumbs" aria-label="Breadcrumb"><a href="#/pipelines">Pipelines</a></nav>
+    <header className="pipeline-head">
+      {name === null ? <h1>{p.name}</h1> : <form onSubmit={e => { e.preventDefault(); void rename(); }}><input autoFocus aria-label="Name" value={name} maxLength={80} onChange={e => setName(e.target.value)} placeholder={p.label} onKeyDown={e => { if (e.key === 'Escape') setName(null); }} /><button className="button">Save</button><button type="button" className="button quiet" onClick={() => setName(null)}>Cancel</button></form>}
+      <p className="job-status"><StatusDot status={s.icon} /><span>{s.text}<small>{s.detail}</small></span></p>
+      <p className="links">{name === null && <button className="link" onClick={() => setName(p.name)}>Rename</button>}{!p.error && <a className="link" href={/^https?:/.test(p.url) ? p.url : `https://dev.azure.com/${p.url}`} target="_blank" rel="noreferrer">Open in Azure DevOps</a>}{p.origin === 'app' ? <button className="link" onClick={remove}>Remove</button> : <span className="faint">From ADO_LINKS in .env</span>}</p>
+      {problem && <p className="error" role="alert">{problem}</p>}
+    </header>
+    {own.length > 1 && <HistoryChart runs={own} />}
+    <Source key={p.id} source={p} downloads={downloads} runs={runs} newCount={p.newCount} onNews={pipelines.reload} />
+  </main>;
+}
+
+export function PipelinesPage({ id, pipelines, downloads }: { id?: string; pipelines: Pipelines; downloads: Downloads }) {
   // Finished builds turn into a link here, so they needn't be announced again on other pages.
   const [runs, setRuns] = useState<Record<string, string>>({});
   const { list, remove: clear } = downloads;
@@ -81,29 +107,27 @@ export function PipelinesPage({ news, onNews, downloads }: { news: PipelineNews 
     const done = list.filter(d => d.state === 'done' && d.runId);
     if (!done.length) return;
     setRuns(r => ({ ...r, ...Object.fromEntries(done.map(d => [`${d.source}/${d.build}`, d.runId!])) }));
+    pipelines.reload();
     for (const d of done) void clear(d.id).catch(() => { /* already gone */ });
-  }, [list, clear]);
-  const { data, error, reload } = useApi<PipelineSource[]>('/api/pipelines');
-  const [links, setLinks] = useState('');
-  const [problem, setProblem] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const add = async () => {
-    setBusy(true);
-    setProblem(null);
-    try { await api('/api/pipelines', { method: 'POST', body: JSON.stringify({ links }) }); setLinks(''); reload(); } catch (e) { setProblem((e as Error).message); } finally { setBusy(false); }
-  };
-  if (error) return <main className="page"><Problem message={error} retry={reload} /></main>;
+  }, [list, clear, pipelines.reload]);
+  const [adding, setAdding] = useState(false);
+  const [query, setQuery] = useState('');
+  const { data, error, reload } = pipelines;
+  if (error && !data) return <main className="page"><Problem message={error} retry={reload} /></main>;
+  if (!data) return <main className="page" aria-busy="true" />;
+  const open = id && data.pipelines.find(p => p.id === id);
+  if (open) return <PipelinePage key={open.id} pipeline={open} pipelines={pipelines} downloads={downloads} runs={runs} />;
+  const q = query.trim().toLowerCase();
+  const shown = data.pipelines.filter(p => !q || `${p.name} ${p.label}`.toLowerCase().includes(q));
+  if (!data.pipelines.length) return <main className="page narrow"><header className="page-head"><h1>Add your pipelines</h1><p>Proscenium finds the builds that published Playwright reports, and downloads only the ones you ask for.</p></header><AddPipelines onAdded={reload} /></main>;
   return (
     <main className="page">
-      <header className="page-head"><h1>Pipelines</h1><p>Finds builds in Azure DevOps that published Playwright reports, and downloads only the artifacts that hold them.</p></header>
-      <form className="add-links" onSubmit={e => { e.preventDefault(); if (links.trim() && !busy) void add(); }}>
-        <label htmlFor="links">Add links</label>
-        <div><textarea id="links" rows={2} value={links} onChange={e => setLinks(e.target.value)} placeholder="Paste project, pipeline, build, pull request or repo links, one per line" /><button className="button" disabled={busy || !links.trim()}>Add</button></div>
-        {problem && <p className="error" role="alert">{problem}</p>}
-        <small>For links everyone should have, use ADO_LINKS in .env.</small>
-      </form>
-      {data?.map(s => <Source key={s.id} source={s} downloads={downloads} runs={runs} newCount={news?.count ?? null} onNews={onNews} onRemoved={reload} />)}
-      {data && !data.length && <p className="faint">No links yet.</p>}
+      <header className="page-head split"><div><h1>Pipelines</h1><p>{data.checking ? 'Checking Azure DevOps…' : data.checkedAt ? `Checked ${ago(data.checkedAt)}.` : ''} {data.newCount > 0 && <>{plural(data.newCount, 'new build')} with test reports. <button className="link" onClick={() => void pipelines.seen()}>Mark as seen</button></>}</p></div>
+        <div><button className="button quiet" disabled={data.checking} onClick={() => void pipelines.check()}>Check now</button><ImportLatest pipelines={data.pipelines} downloads={downloads} /><button className="button" onClick={() => setAdding(true)}>Add pipelines</button></div></header>
+      {data.pipelines.length > 8 && <input type="search" className="find" value={query} onChange={e => setQuery(e.target.value)} placeholder="Find a pipeline" aria-label="Find a pipeline" />}
+      <PipelineRows pipelines={shown} downloads={downloads} />
+      {!shown.length && <p className="faint">No pipelines match “{query.trim()}”.</p>}
+      {adding && <AddPipelinesDialog onAdded={reload} onClose={() => setAdding(false)} />}
     </main>
   );
 }

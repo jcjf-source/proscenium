@@ -2,6 +2,16 @@
 
 The section for a version becomes its release notes, and is what people see in the app before they update. Keep it to plain bullet points.
 
+## 1.1.1
+
+- Start from a dashboard of all your pipelines: which are failing, what's failing in them, and which tests are flaky
+- Make the dashboard your own: add, remove, resize and drag tiles, and choose which pipelines each one covers
+- Paste many Azure DevOps links at once, or link to a project and tick the pipelines you want
+- Give each pipeline a name your team will recognise
+- See every pipeline's recent builds on one page, and open one for its history
+- Import the latest results of several pipelines with one button
+- Importing a report file by hand has moved to the Runs page, and you can still drop files anywhere
+
 ## 1.1.0
 
 - See which parts of an investment platform a run's failures affect, such as ISAs, pensions or client money, with the most serious first

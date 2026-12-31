@@ -84,7 +84,7 @@ export const readable = (n: number) => (n >= 1024 ** 3 ? `${+(n / 1024 ** 3).toF
 const sizeOf = (a: RawArtifact) => { const n = Number(a.resource?.properties?.artifactsize); return Number.isFinite(n) && n > 0 ? n : null; };
 
 /** Runs a few at a time: Azure DevOps slows down clients that send bursts. */
-async function aFewAtATime<T>(items: T[], work: (item: T, i: number) => Promise<void>, atOnce = 6) {
+export async function aFewAtATime<T>(items: T[], work: (item: T, i: number) => Promise<void>, atOnce = 6) {
   let next = 0;
   await Promise.all(Array.from({ length: atOnce }, async () => { while (next < items.length) { const i = next++; await work(items[i], i); } }));
 }
@@ -95,6 +95,10 @@ interface RawBuild {
   id: number; buildNumber: string; sourceBranch?: string; sourceVersion?: string; result?: string; finishTime?: string; reason?: string;
   definition?: { name?: string }; triggerInfo?: Record<string, string>; _links?: { web?: { href?: string } };
 }
+
+export type RecentBuild = Pick<PipelineBuild, 'id' | 'number' | 'pipeline' | 'branch' | 'result' | 'finishedAt' | 'url'> & { external: string; /** Null when it hasn't been looked into. */ report: boolean | null; size: number | null };
+/** How many of the newest builds to check for a report, whether or not they're new. */
+const LOOK_INTO = 12;
 
 export interface DownloadOptions {
   work: string; maxBytes: number; signal: AbortSignal;
@@ -108,7 +112,7 @@ export class AdoClient {
   private readonly trusted: Set<string>;
   private readonly get: Fetcher;
   private readonly az: Az;
-  private reports = new Map<string, boolean>();
+  private reports = new Map<string, { has: boolean; size: number | null }>();
   private token: { value: Promise<string>; until: number } | null = null;
 
   /** `trusted` hosts are the ones named in .env. Credentials never go anywhere else, bar Microsoft's own. */
@@ -175,7 +179,7 @@ export class AdoClient {
     if (target.kind === 'pipeline') query.definitions = String(target.id);
     if (target.kind === 'pull') query.branchName = `refs/pull/${target.id}/merge`;
     if (target.kind === 'repo') {
-      query.repositoryId = (await this.json<{ id: string }>(this.api(link, `git/repositories/${encodeURIComponent(target.name)}`))).id;
+      query.repositoryId = await this.repoId(link, target.name);
       query.repositoryType = 'TfsGit';
     }
     return (await this.json<{ value: RawBuild[] }>(this.api(link, 'build/builds', query))).value;
@@ -197,6 +201,19 @@ export class AdoClient {
     };
   }
 
+  /** The pipelines a project or repository has, most recently run first. */
+  async pipelines(link: AdoLink): Promise<{ id: number; name: string; folder: string | null; lastRun: number | null }[]> {
+    const query: Record<string, string> = { $top: '1000', includeLatestBuilds: 'true' };
+    if (link.target.kind === 'repo') Object.assign(query, { repositoryId: await this.repoId(link, link.target.name), repositoryType: 'TfsGit' });
+    const { value } = await this.json<{ value: { id: number; name: string; path?: string; latestCompletedBuild?: RawBuild; latestBuild?: RawBuild }[] }>(this.api(link, 'build/definitions', query));
+    return value.map(d => {
+      const at = Date.parse(d.latestCompletedBuild?.finishTime ?? d.latestBuild?.finishTime ?? '');
+      return { id: d.id, name: d.name, folder: d.path?.replace(/^\\+|\\+$/g, '').replaceAll('\\', '/') || null, lastRun: Number.isFinite(at) ? at : null };
+    }).sort((a, b) => (b.lastRun ?? 0) - (a.lastRun ?? 0) || a.name.localeCompare(b.name));
+  }
+
+  private async repoId(link: AdoLink, name: string) { return (await this.json<{ id: string }>(this.api(link, `git/repositories/${encodeURIComponent(name)}`))).id; }
+
   /** Recent finished builds, and whether each looks like it holds a test report. */
   async builds(link: AdoLink, maxBytes: number): Promise<Omit<PipelineBuild, 'runId' | 'isNew'>[]> {
     const raw = await this.rawBuilds(link);
@@ -210,23 +227,29 @@ export class AdoClient {
     return out;
   }
 
-  /** Builds with a likely report that finished after `since`. Each build is only looked into once, so this is cheap to repeat. */
-  async finishedSince(link: AdoLink, since: number): Promise<{ external: string; finishedAt: number }[]> {
-    const found: { external: string; finishedAt: number }[] = [];
-    await aFewAtATime(await this.rawBuilds(link), async b => {
-      const finishedAt = b.finishTime ? Date.parse(b.finishTime) : 0;
-      if (!(finishedAt > since)) return;
-      const external = this.externalId(link, b.id);
-      let has = this.reports.get(external);
-      if (has === undefined) {
-        const list = await this.artifacts(link, b.id).catch(() => null);
-        if (!list) return;
-        has = rankArtifacts(list).likely.length > 0;
-        this.reports.set(external, has);
+  /**
+   * Recent finished builds, newest first. The newest few, and any that finished after `since`, are checked for a report.
+   * Each build is only looked into once, so this is cheap to repeat.
+   */
+  async recent(link: AdoLink, since: number): Promise<RecentBuild[]> {
+    const raw = await this.rawBuilds(link);
+    const out: RecentBuild[] = new Array(raw.length);
+    await aFewAtATime(raw, async (b, i) => {
+      const { id, number, pipeline, branch, result, finishedAt, url } = this.toBuild(link, b);
+      const external = this.externalId(link, id);
+      let found = this.reports.get(external);
+      if (!found && (i < LOOK_INTO || (finishedAt ?? 0) > since)) {
+        const list = await this.artifacts(link, id).catch(() => null);
+        if (list) {
+          const { likely } = rankArtifacts(list);
+          const sizes = (likely[0] ?? []).map(sizeOf);
+          found = { has: likely.length > 0, size: sizes.length && sizes.every(n => n !== null) ? sizes.reduce((sum, n) => sum + n, 0) : null };
+          this.reports.set(external, found);
+        }
       }
-      if (has) found.push({ external, finishedAt });
+      out[i] = { external, id, number, pipeline, branch, result, finishedAt, url, report: found?.has ?? null, size: found?.size ?? null };
     });
-    return found;
+    return out.sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0));
   }
 
   /** Downloads one artifact, starting again if the connection drops. There's no overall time limit, only one on silence. */

@@ -1,6 +1,6 @@
 # Proscenium
 
-Shows what broke in a Playwright run. It groups failures that share an error, compares them with earlier runs, and keeps the trace, screenshot and error together.
+Shows how your Playwright pipelines are doing, and what broke in each run. It groups failures that share an error, compares them with earlier runs, and keeps the trace, screenshot and error together.
 
 ## Install
 
@@ -8,7 +8,7 @@ You need [Node](https://nodejs.org) 22.18 or later.
 
 1. Download the zip from the [latest release](https://github.com/jcjf-source/proscenium/releases/latest) and unzip it somewhere you can write to, such as your user folder.
 2. Run `start.cmd`. On Mac or Linux, run `node launcher.mjs`.
-3. Open http://localhost:4600. Choose **Try it with sample runs** if you don't have a report to hand.
+3. Open http://localhost:4600. Paste links to your pipelines to begin, or load sample runs from the **Runs** page to look around first.
 
 Moving from an older copy? Put its `.env` file and `data` folder next to `start.cmd` first.
 
@@ -17,6 +17,12 @@ Moving from an older copy? Put its `.env` file and `data` folder next to `start.
 Proscenium checks GitHub for a new version when it starts and every few hours, and shows what's changed. It never updates by itself: choose **Update** and it downloads the new version, checks it against the release, and restarts. If the new version doesn't start, it goes back to the one you had. Your settings and runs are kept.
 
 The check sends nothing about you or your data. To turn it off, set `PROSCENIUM_UPDATES=off`.
+
+## Dashboard
+
+The first page shows every pipeline, with the failing ones first, and tiles for what's failing now, flaky tests, recent runs, cron jobs and more. Choose **Edit dashboard** to add, remove, resize or drag tiles. **Options** on a tile sets its title and which pipelines it covers, so you can have one tile per team or per product.
+
+The state of a pipeline comes from its newest finished build. Test counts, errors and flaky tests need that build's results to be imported.
 
 ## Settings
 
@@ -28,7 +34,7 @@ Behind a proxy, set `HTTPS_PROXY` and `NODE_USE_ENV_PROXY=1` in your shell, not 
 
 ## What you can import
 
-Drop files anywhere in the app.
+Results usually come from [your pipelines](#azure-devops). To add a report by hand, drop it anywhere in the app or use **Import a report file** on the **Runs** page.
 
 | File | Notes |
 | --- | --- |
@@ -84,13 +90,15 @@ If a system needs a certificate, a username and password, or both, set them in `
 
 ## Azure DevOps
 
-Put links in `ADO_LINKS`, or paste them on the **Pipelines** page. Project, pipeline, build, pull request and repo links all work, including from your own Azure DevOps Server.
+Paste links on the **Pipelines** page, as many as you like, one per line. Project, pipeline, build, pull request and repo links all work. For a project or repo, you can tick the pipelines you want. Each gets a name you can change, then or later, and a name typed before a link is used too.
+
+Links can also go in `ADO_LINKS`, which is the only way to add ones from your own Azure DevOps Server. You can still name those on the Pipelines page.
 
 Each build shows which artifacts look like Playwright reports, judged by name. Only those are downloaded, and shards are merged into one run. If they turn out to hold no report, the build's other artifacts are tried. A build is only imported once.
 
 Imports queue up and carry on whichever page you're on, but stop if you close Proscenium itself. A build's artifacts download three at a time, and one that drops is tried again from the start, up to three times. Artifacts over `PROSCENIUM_MAX_UPLOAD_MB` are left out, and the page says so before you import.
 
-Proscenium looks for new builds when it starts, and every five minutes while it's open. The count beside **Pipelines** is builds with test reports that have finished since you last opened that page. Nothing is downloaded until you choose **Import**. Builds whose artifact names don't look like test reports, such as `drop`, aren't counted.
+Proscenium looks for new builds when it starts, and every five minutes while it's open. The count beside **Pipelines** is builds with test reports that have finished since you last opened that pipeline's page, or chose **Mark as seen**. Builds from before you added a pipeline aren't counted. Nothing is downloaded until you choose **Import**. Builds whose artifact names don't look like test reports, such as `drop`, aren't counted.
 
 Sign in with `az login`, or set `ADO_PAT`. Nothing in Azure DevOps is changed.
 

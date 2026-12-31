@@ -82,7 +82,7 @@ export function DownloadDock({ downloads: { list, remove } }: { downloads: Downl
     <aside className="dock" aria-label="Downloads">
       {current && <section><h2>{current.title}</h2><DownloadProgress compact download={current} onRemove={() => drop([current])} />{waiting > 0 && <p className="faint">{plural(waiting, 'more build')} after this. <a href="#/pipelines">See all</a></p>}</section>}
       {failed.length > 0 && <section><h2>{failed.length === 1 ? `${failed[0].title} didn’t import` : `${failed.length} builds didn’t import`}</h2><p className="error">{failed[0].error}</p><p><a href="#/pipelines">Try again in Pipelines</a> <button className="link" onClick={() => drop(failed)}>Dismiss</button></p></section>}
-      {done.length > 0 && <section><h2>{done.length === 1 ? `${done[0].title} is ready` : `${done.length} builds are ready`}</h2><p><a className="button" href={done.length === 1 ? `#/runs/${done[0].runId}` : '#/'} onClick={() => drop(done)}>{done.length === 1 ? 'See the results' : 'See the runs'}</a> <button className="link" onClick={() => drop(done)}>Dismiss</button></p></section>}
+      {done.length > 0 && <section><h2>{done.length === 1 ? `${done[0].title} is ready` : `${done.length} builds are ready`}</h2><p><a className="button" href={done.length === 1 ? `#/runs/${done[0].runId}` : '#/runs'} onClick={() => drop(done)}>{done.length === 1 ? 'See the results' : 'See the runs'}</a> <button className="link" onClick={() => drop(done)}>Dismiss</button></p></section>}
     </aside>
   );
 }

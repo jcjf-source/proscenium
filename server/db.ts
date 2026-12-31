@@ -35,6 +35,10 @@ export function openDatabase(dataDir: string) {
     CREATE INDEX IF NOT EXISTS attachments_sha ON attachments(sha);
     CREATE TABLE IF NOT EXISTS ado_links (url TEXT PRIMARY KEY, added_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS ado_seen (link TEXT PRIMARY KEY, until INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS pipeline_names (link TEXT PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS run_links (run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, link TEXT NOT NULL, PRIMARY KEY (run_id, link));
+    CREATE INDEX IF NOT EXISTS run_links_link ON run_links(link);
+    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS api_docs (
       id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, title TEXT, hosts TEXT NOT NULL, pages INTEGER NOT NULL, added_at INTEGER NOT NULL, warnings TEXT NOT NULL, operations TEXT NOT NULL
     );

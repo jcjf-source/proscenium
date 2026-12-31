@@ -33,7 +33,7 @@ export function TestPage({ id }: { id: string }) {
 
   return (
     <main className="page test">
-      <nav aria-label="Breadcrumb"><a href="#/">Runs</a><span>/</span>{run.rerunOf !== null ? <><a href={`#/tests/${run.rerunOf}`}>The test this reruns</a><span>/</span><span>Rerun on {run.name}, {when(run.startedAt)}</span></> : <a href={`#/runs/${run.id}`}>{run.name}</a>}</nav>
+      <nav aria-label="Breadcrumb"><a href="#/runs">Runs</a><span>/</span>{run.rerunOf !== null ? <><a href={`#/tests/${run.rerunOf}`}>The test this reruns</a><span>/</span><span>Rerun on {run.name}, {when(run.startedAt)}</span></> : <a href={`#/runs/${run.id}`}>{run.name}</a>}</nav>
       <header className="test-head">
         <h1>{test.title}</h1>
         <p><span className="result"><Mark outcome={test.outcome} />{outcomeLabel[test.outcome]}</span>{test.path.length > 0 && <span>{test.path.join(' › ')}</span>}<code>{test.file}:{test.line}</code>{test.project && <span>{test.project}</span>}</p>

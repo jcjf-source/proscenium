@@ -10,6 +10,7 @@ import { byteLimit, ImportError } from './archive.ts';
 import { Connections, type Deps } from './connections.ts';
 import { checkLogin, describeLogin } from './apis.ts';
 import { ApiDocError } from './apidocs.ts';
+import { areas, failing, flaky, loadTiles, resetTiles, saveTiles } from './dashboard.ts';
 import { Docs } from './docs.ts';
 import { runDoctor } from './doctor.ts';
 import { root, type Config } from './env.ts';
@@ -131,7 +132,23 @@ export function createApp(store: Store, config: Config, deps: Deps & { updater?:
   app.delete('/api/docs/:id', c => { docs.remove(c.req.param('id')); return c.json({ ok: true }); });
 
   app.get('/api/pipelines', c => c.json(connections.sources()));
-  app.post('/api/pipelines', async c => c.json({ ids: connections.addLinks(splitList((await c.req.json<{ links?: string }>()).links)) }));
+  app.post('/api/pipelines', async c => {
+    const { links, items } = await c.req.json<{ links?: string; items?: { url?: unknown; name?: unknown }[] }>();
+    if (!Array.isArray(items)) return c.json({ ids: connections.addLinks(splitList(links)) });
+    if (!items.every(i => typeof i?.url === 'string' && typeof i.name === 'string')) return c.json({ error: 'Not a list of pipelines.' }, 400);
+    const ids = connections.addLinks(items.map(i => i.url as string));
+    ids.forEach((id, i) => connections.rename(id, items[i].name as string));
+    return c.json({ ids });
+  });
+  app.post('/api/pipelines/look', async c => {
+    const { links } = await c.req.json<{ links?: unknown }>();
+    // One answer per link and in the same order, as the page matches names to them.
+    if (!Array.isArray(links) || !links.every(l => typeof l === 'string')) return c.json({ error: 'Not a list of links.' }, 400);
+    return c.json(await connections.look(links));
+  });
+  app.get('/api/pipelines/overview', c => c.json(connections.overview()));
+  app.post('/api/pipelines/overview', c => c.json(connections.overview(true)));
+  app.post('/api/pipelines/seen', c => { connections.markAllSeen(); return c.json(connections.overview()); });
   app.get('/api/pipelines/news', async c => c.json(await connections.news()));
   app.post('/api/pipelines/:id/seen', async c => {
     const { until } = await c.req.json<{ until?: unknown }>();
@@ -139,8 +156,28 @@ export function createApp(store: Store, config: Config, deps: Deps & { updater?:
     connections.markSeen(c.req.param('id'), until as number);
     return c.json({ ok: true });
   });
+  app.put('/api/pipelines/:id', async c => {
+    const { name } = await c.req.json<{ name?: unknown }>();
+    if (typeof name !== 'string') return c.json({ error: 'Not a name.' }, 400);
+    connections.rename(c.req.param('id'), name);
+    return c.json({ ok: true });
+  });
   app.delete('/api/pipelines/:id', c => { connections.removeLink(c.req.param('id')); return c.json({ ok: true }); });
   app.get('/api/pipelines/:id/builds', async c => c.json(await connections.builds(c.req.param('id'))));
+
+  app.get('/api/dashboard', c => c.json(loadTiles(store.db)));
+  app.put('/api/dashboard', async c => { saveTiles(store.db, (await c.req.json<{ tiles?: unknown }>()).tiles); return c.json(loadTiles(store.db)); });
+  app.delete('/api/dashboard', c => { resetTiles(store.db); return c.json(loadTiles(store.db)); });
+  /** The pipelines a tile asked for, or all of them. */
+  const scope = (c: Context) => {
+    const wanted = splitList(c.req.query('pipelines'));
+    const sources = connections.sources();
+    return { sources: wanted.length ? sources.filter(s => wanted.includes(s.id)) : sources, everything: !wanted.length };
+  };
+  app.get('/api/dashboard/failing', c => { const { sources, everything } = scope(c); return c.json(failing(store.db, sources, everything)); });
+  app.get('/api/dashboard/flaky', c => { const { sources, everything } = scope(c); return c.json(flaky(store.db, sources, everything, Math.min(90, Number(c.req.query('days')) || 14))); });
+  app.get('/api/dashboard/areas', c => { const { sources, everything } = scope(c); return c.json(areas(store.db, sources, everything, rules.book())); });
+
   app.get('/api/downloads', c => c.json(connections.downloads()));
   app.post('/api/downloads', async c => {
     const { source, builds } = await c.req.json<{ source?: unknown; builds?: unknown }>();

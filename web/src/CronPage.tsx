@@ -4,10 +4,10 @@ import { ago, api, plural, useApi, when } from './api.ts';
 import { Problem } from './bits.tsx';
 import { CronEditor } from './CronEditor.tsx';
 
-const words: Record<CronStatus, string> = { ok: 'OK', failed: 'Failing', late: 'Check this', running: 'Running', suspended: 'Suspended', unknown: 'No data' };
+export const cronWords: Record<CronStatus, string> = { ok: 'OK', failed: 'Failing', late: 'Check this', running: 'Running', suspended: 'Suspended', unknown: 'No data' };
 const cellWords: Record<CronCell, string> = { ok: 'Succeeded', failed: 'Failed', mixed: 'Some failed', unknown: 'Ran, result unclear', none: 'No runs' };
 
-function Icon({ status }: { status: CronStatus }) {
+export function StatusDot({ status }: { status: CronStatus }) {
   return <svg width="20" height="20" viewBox="0 0 22 22" aria-hidden="true" className={`job-icon ${status}`}>
     {status === 'ok' && <><circle cx="11" cy="11" r="9" className="solid" /><path d="M7 11.500l2.800 2.800L15.200 8.500" /></>}
     {status === 'failed' && <><circle cx="11" cy="11" r="9" className="solid" /><path d="M7.800 7.800l6.400 6.400m0-6.400l-6.400 6.400" /></>}
@@ -48,7 +48,7 @@ function Board({ dashboard, onEdit }: { dashboard: CronDashboard; onEdit: () => 
         <thead><tr><th>Job</th><th>Status</th><th>Last success</th><th className="strip-cell"><span className="strip-axis"><span>{range === '24h' ? '24 hours ago' : '7 days ago'}</span><span>Now</span></span></th></tr></thead>
         <tbody>{jobs.map(j => <tr key={j.key}>
           <td><b>{j.url ? <a href={j.url} target="_blank" rel="noreferrer">{j.name}</a> : j.name}</b><small>{j.group}</small></td>
-          <td><div className="job-status"><Icon status={j.status} /><div>{words[j.status]}<small>{j.reason}</small></div></div></td>
+          <td><div className="job-status"><StatusDot status={j.status} /><div>{cronWords[j.status]}<small>{j.reason}</small></div></div></td>
           <td title={j.lastSuccess ? when(j.lastSuccess) : undefined}>{j.lastSuccess ? ago(j.lastSuccess) : <span className="faint">Unknown</span>}</td>
           <td className="strip-cell"><Strip job={j} from={data.from} to={data.to} /></td>
         </tr>)}</tbody>

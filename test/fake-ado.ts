@@ -34,6 +34,7 @@ export function fakeAdo(origin = 'https://dev.azure.com', download?: (file: stri
       ] });
     }
     if (path === 'build/builds') return json({ value: [...builds, plain].reverse() });
+    if (path === 'build/definitions') return json({ value: [{ id: 1, name: 'Nightly UI tests', path: '\\', latestCompletedBuild: { id: 505, buildNumber: 'x', finishTime: '2026-12-30T01:00:00Z' } }, { id: 2, name: 'Deploy', path: '\\Ops\\Live' }, { id: 3, name: 'PR checks', path: '\\', latestCompletedBuild: { id: 504, buildNumber: 'x', finishTime: '2026-12-31T01:00:00Z' } }] });
     if (path.startsWith('build/definitions/')) return json({ name: 'Nightly UI tests' });
     if (path.startsWith('git/repositories/')) return json({ id: 'guid-1', name: 'ui-tests' });
     return json({ message: 'no' }, 404);
