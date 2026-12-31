@@ -280,9 +280,9 @@ export class AdoClient {
           this.reports.set(external, found);
         }
       }
-      // A build that succeeded has nothing to weigh up.
-      const unsure = i < LOOK_INTO && (result === 'failed' || result === 'partiallySucceeded');
-      if (unsure && !this.totals.has(external)) await this.testTotals(link, id).then(t => this.totals.set(external, t), () => { /* asks again next time */ });
+      // Passing builds count too, or the overall pass rate would only be made up of the bad ones.
+      const finished = i < LOOK_INTO && ['succeeded', 'failed', 'partiallySucceeded'].includes(result);
+      if (finished && !this.totals.has(external)) await this.testTotals(link, id).then(t => this.totals.set(external, t), () => { /* asks again next time */ });
       out[i] = { external, pipelineKey, id, number, pipeline, branch, result, finishedAt, url, report: found?.has ?? null, size: found?.size ?? null, tests: this.totals.get(external) ?? null };
     });
     return out.sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0));

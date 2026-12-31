@@ -9,6 +9,8 @@ import { HistoryChart } from './History.tsx';
 import { ImportLatest, PipelineRows } from './PipelineRows.tsx';
 import { PassMark } from './PassMark.tsx';
 import { standing, type Pipelines } from './pipelines.ts';
+import { PipelineRate, seriesFor } from './rates.tsx';
+import { Failing } from './tiles.tsx';
 
 function Source({ source, downloads, runs, newCount, onNews }: { source: PipelineSource; downloads: Downloads; runs: Record<string, string>; newCount: number | null; onNews: () => void }) {
   const { data, error, reload } = useApi<PipelineBuild[]>(`/api/pipelines/${source.id}/builds`);
@@ -87,6 +89,7 @@ function PipelinePage({ pipeline: p, pipelines, downloads, runs }: { pipeline: P
   const remove = () => { if (confirm(`Remove “${p.name}” from Proscenium? Runs you’ve imported are kept, and nothing in Azure DevOps changes.`)) void act(async () => { await api(`/api/pipelines/${p.id}`, { method: 'DELETE' }); pipelines.reload(); location.hash = '#/pipelines'; }); };
   const s = standing(p);
   const own = every?.filter(r => r.links.includes(p.id)) ?? [];
+  const [series] = every ? seriesFor([p], every, p.passMark) : [];
   return <main className="page">
     <nav className="crumbs" aria-label="Breadcrumb"><a href="#/pipelines">Pipelines</a></nav>
     <header className="pipeline-head">
@@ -96,6 +99,8 @@ function PipelinePage({ pipeline: p, pipelines, downloads, runs }: { pipeline: P
       {problem && <p className="error" role="alert">{problem}</p>}
       <PassMark mark={p.passMark} usual={pipelines.data!.passMark} own={p.ownMark} pipeline={p.id} onSaved={pipelines.reload} />
     </header>
+    {series && <PipelineRate series={series}>{s.runId && !!s.counts?.failed && <a className="button accent" href={`#/runs/${s.runId}`}>Look at the {s.counts.failed === 1 ? 'failure' : `${s.counts.failed} failures`}</a>}</PipelineRate>}
+    {own.length > 0 && <section className="why"><h2>What’s failing</h2><Failing tile={{ pipelines: [p.id] }} stamp={p.lastRun?.id ?? ''} />{s.counts && !s.runId && <p className="faint">From the newest results you’ve imported. The latest build isn’t one of them.</p>}</section>}
     {own.length > 1 && <HistoryChart runs={own} />}
     <Source key={p.id} source={p} downloads={downloads} runs={runs} newCount={p.newCount} onNews={pipelines.reload} />
   </main>;

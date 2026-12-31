@@ -5,7 +5,7 @@ import { test, type TestContext } from 'node:test';
 import { createApp } from '../server/app.ts';
 import { readTiles } from '../server/dashboard.ts';
 import type { Config } from '../server/env.ts';
-import type { FailingView, FlakyView, PipelineFound, PipelineOverview, PipelineSource, RunDetail, RunSummary, TestDetail, Tile } from '../shared/types.ts';
+import type { FailingView, FlakyView, FoundTest, PipelineFound, PipelineOverview, PipelineSource, RunDetail, RunSummary, TestDetail, Tile } from '../shared/types.ts';
 import { meetsMark, passRate, rateText } from '../shared/pass.ts';
 import { readLines } from '../web/src/links.ts';
 import { fakeAdo } from './fake-ado.ts';
@@ -145,12 +145,16 @@ test('a flaky test that starts failing isn’t new, and a whole-project link doe
 
 test('keeps a dashboard layout, and refuses one it can’t show', async t => {
   const { get, call } = await start(t);
-  const first = await get<{ tiles: Tile[]; saved: boolean }>('/api/dashboard');
-  assert.deepEqual([first.saved, first.tiles[0].type], [false, 'pipelines']);
+  const first = await get<{ tiles: Tile[]; saved: boolean; older: boolean }>('/api/dashboard');
+  assert.deepEqual([first.saved, first.older, first.tiles.slice(0, 3).map(x => x.type)], [false, false, ['overall', 'health', 'rates']], 'pass rates and cron jobs come first');
   const saved = await get<{ tiles: Tile[]; saved: boolean }>('/api/dashboard', 'PUT', { tiles: [{ id: 'x', type: 'flaky', width: 4, title: ' Wobbly ', pipelines: ['abc', 7, 'a b'], days: 30 }, { id: 'x', type: 'runs', width: 99 }] });
-  assert.deepEqual(saved.tiles[0], { id: 'x', type: 'flaky', width: 4, title: 'Wobbly', pipelines: ['abc'], days: 30, cron: null });
+  assert.deepEqual(saved.tiles[0], { id: 'x', type: 'flaky', width: 4, title: 'Wobbly', pipelines: ['abc'], days: 30, cron: null, below: false, order: 'lowest', builds: 10, range: '24h', problems: false });
   assert.notEqual(saved.tiles[1].id, 'x');
   assert.equal(saved.tiles[1].width, 3);
+  assert.equal((await get<{ older: boolean }>('/api/dashboard')).older, false, 'saved with this version');
+  const [chosen, odd] = (await get<{ tiles: Tile[] }>('/api/dashboard', 'PUT', { tiles: [{ type: 'rates', below: true, order: 'name', builds: 20, range: '7d', problems: true }, { type: 'rates', below: 'yes', order: 'x', builds: 7, range: '1y' }] })).tiles;
+  assert.deepEqual([chosen.below, chosen.order, chosen.builds, chosen.range, chosen.problems], [true, 'name', 20, '7d', true]);
+  assert.deepEqual([odd.below, odd.order, odd.builds, odd.range, odd.problems], [false, 'lowest', 10, '24h', false]);
   assert.equal((await call('/api/dashboard', 'PUT', { tiles: [{ type: 'nonsense' }] })).status, 422);
   assert.equal((await call('/api/dashboard', 'PUT', { tiles: 'no' })).status, 422);
   assert.equal((await get<{ saved: boolean }>('/api/dashboard')).saved, true);
@@ -190,14 +194,25 @@ test('a pass mark decides what counts as failing, for every pipeline or just one
   assert.deepEqual([o.pipelines[0].passMark, o.pipelines[0].ownMark, two.id === o.pipelines[1].id], [95, false, true]);
 });
 
-test('reads test totals from Azure DevOps for builds that failed, without importing them', async t => {
+test('reads test totals from Azure DevOps, without importing anything', async t => {
   const { settled, ado } = await start(t, ['https://dev.azure.com/org/proj/_build?definitionId=1']);
   const { pipelines: [p] } = await settled();
   const of = (id: number) => p.builds.find(b => b.id === id)!;
   assert.deepEqual(of(505).tests, { passed: 95, failed: 3, flaky: 0, skipped: 2 }, 'counts failures that were already looked into');
   assert.deepEqual(of(504).tests, { passed: 14, failed: 6, flaky: 0, skipped: 0 }, 'adds up several test runs');
   assert.equal(of(502).tests, null, 'nothing published');
-  assert.ok(p.builds.filter(b => b.result === 'succeeded').every(b => b.tests === null));
-  assert.equal(ado.log.filter(l => l.url.includes('test/runs')).length, p.builds.filter(b => b.result === 'failed').length);
+  const looked = ado.log.filter(l => l.url.includes('test/runs')).length;
+  assert.equal(looked, p.builds.filter(b => ['failed', 'partiallySucceeded', 'succeeded'].includes(b.result!)).length, 'passing builds count towards the pass rate too');
   assert.ok(!ado.log.some(l => l.url.includes('_download')));
+});
+
+test('finds tests by title or file, with their newest result', async t => {
+  const { get, run } = await start(t);
+  await run('old', 3, { 'pays 100% in': 'passed', signs: 'passed' });
+  await run('new', 1, { 'pays 100% in': 'failed', signs: 'passed' });
+  const find = async (q: string) => (await get<FoundTest[]>(`/api/search?q=${encodeURIComponent(q)}`)).map(x => [x.title, x.outcome, x.run]);
+  assert.deepEqual(await find('PAYS'), [['pays 100% in', 'failed', 'new']]);
+  assert.deepEqual(await find('0% i'), [['pays 100% in', 'failed', 'new']], 'a percent sign is only a percent sign');
+  assert.deepEqual((await find('a.spec')).map(x => x[0]), ['pays 100% in', 'signs'], 'failures first');
+  assert.deepEqual([await find('_'), await find('  ')], [[], []]);
 });

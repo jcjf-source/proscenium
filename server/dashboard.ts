@@ -4,11 +4,11 @@ import { earlierRuns, isNew } from './history.ts';
 import type { Book } from './domain.ts';
 import { ImportError } from './archive.ts';
 import { getRun } from './queries.ts';
-import type { AreaTotal, FailingView, FlakyView, Tile, TileType } from '../shared/types.ts';
+import type { AreaTotal, FailingView, FlakyView, FoundTest, Tile, TileType } from '../shared/types.ts';
 
 type Row = Record<string, any>;
-const TYPES: TileType[] = ['pipelines', 'failing', 'trend', 'flaky', 'runs', 'cron', 'areas', 'coming'];
-const WIDTHS = [2, 3, 4, 6] as const, DAYS = [7, 14, 30, 90] as const;
+const TYPES: TileType[] = ['overall', 'health', 'rates', 'pipelines', 'failing', 'trend', 'flaky', 'runs', 'cron', 'areas', 'coming'];
+const WIDTHS = [2, 3, 4, 6] as const, DAYS = [7, 14, 30, 90] as const, ORDERS = ['lowest', 'newest', 'name'] as const, BUILDS = [10, 20, 30] as const;
 const MOST_TILES = 30, STREAK = 30;
 
 /** Checks a layout from the page, so nothing odd is ever stored. */
@@ -28,17 +28,19 @@ export function readTiles(input: unknown): Tile[] {
       pipelines: Array.isArray(t.pipelines) ? [...new Set(t.pipelines.filter((p): p is string => typeof p === 'string' && /^\w{1,40}$/.test(p)))].slice(0, 100) : [],
       days: DAYS.find(d => d === t.days) ?? 14,
       cron: typeof t.cron === 'string' && /^\w{1,40}$/.test(t.cron) ? t.cron : null,
+      below: t.below === true, order: ORDERS.find(o => o === t.order) ?? 'lowest', builds: BUILDS.find(b => b === t.builds) ?? 10, range: t.range === '7d' ? '7d' : '24h', problems: t.problems === true,
     };
   });
 }
 
-const tile = (id: string, type: TileType, width: Tile['width'], cron: string | null = null): Tile => ({ id, type, width, title: null, pipelines: [], days: 14, cron });
+const tile = (id: string, type: TileType, width: Tile['width'], cron: string | null | undefined = null): Tile => ({ id, type, width, title: null, pipelines: [], days: 14, cron: cron ?? null, below: false, order: 'lowest', builds: 10, range: '24h', problems: false });
 
-export function loadTiles(db: Db): { tiles: Tile[]; saved: boolean } {
+/** `older` means it was arranged before there were pass rates and cron jobs to put first. */
+export function loadTiles(db: Db): { tiles: Tile[]; saved: boolean; older: boolean } {
   const row = db.prepare("SELECT value FROM settings WHERE key = 'dashboard'").get() as Row | undefined;
-  if (row) try { return { tiles: readTiles(JSON.parse(row.value)), saved: true }; } catch { /* from a newer version, so start again */ }
+  if (row) try { const raw = JSON.parse(row.value), tiles = readTiles(raw); return { tiles, saved: true, older: tiles.length > 0 && raw.every((t: object) => !('order' in t)) }; } catch { /* from a newer version, so start again */ }
   const cron = db.prepare('SELECT id FROM cron_dashboards ORDER BY created_at LIMIT 1').get() as Row | undefined;
-  return { saved: false, tiles: [tile('pipelines', 'pipelines', 6), tile('failing', 'failing', 3), tile('trend', 'trend', 3), tile('flaky', 'flaky', 3), cron ? tile('cron', 'cron', 3, cron.id) : tile('runs', 'runs', 3)] };
+  return { saved: false, older: false, tiles: [tile('overall', 'overall', 4), tile('health', 'health', 2, cron?.id), tile('rates', 'rates', 6), cron ? tile('cron', 'cron', 6, cron.id) : tile('failing', 'failing', 6)] };
 }
 export function saveTiles(db: Db, input: unknown) {
   db.prepare("INSERT INTO settings (key, value) VALUES ('dashboard', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(readTiles(input)));
@@ -49,7 +51,7 @@ interface Source { id: string; name: string }
 interface Latest { run: Row; name: string; earlier: string[] }
 
 /** The samples only count until there's something real. */
-const sampleFlag = (db: Db) => (db.prepare('SELECT 1 FROM runs WHERE is_sample = 0 AND rerun_of IS NULL LIMIT 1').get() ? 0 : 1);
+export const sampleFlag = (db: Db) => (db.prepare('SELECT 1 FROM runs WHERE is_sample = 0 AND rerun_of IS NULL LIMIT 1').get() ? 0 : 1);
 
 /** The newest imported run of each pipeline, with the ones before it. Without any, the newest run there is. */
 function latest(db: Db, sources: Source[], everything: boolean): Latest[] {
@@ -116,4 +118,13 @@ export function areas(db: Db, sources: Source[], everything: boolean, book: Book
     }
   }
   return [...totals.values()];
+}
+
+/** Tests whose name or file has this in it, each as it was in its newest run. Failing ones come first. */
+export function findTests(db: Db, text: string): FoundTest[] {
+  const like = `%${text.trim().slice(0, 200).replace(/[\\%_]/g, '\\$&')}%`;
+  if (like === '%%') return [];
+  const rows = db.prepare(`SELECT * FROM (SELECT t.id, t.title, t.file, t.project, t.outcome, r.name run, MAX(r.started_at) at FROM tests t JOIN runs r ON r.id = t.run_id
+    WHERE r.rerun_of IS NULL AND r.is_sample = ? AND (t.title LIKE ? ESCAPE '\\' OR t.file LIKE ? ESCAPE '\\') GROUP BY t.key) ORDER BY outcome <> 'failed', at DESC, title LIMIT 8`).all(sampleFlag(db), like, like) as Row[];
+  return rows.map(({ id, title, file, project, outcome, run }) => ({ id, title, file, project, outcome, run }));
 }

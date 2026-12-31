@@ -14,7 +14,7 @@ export function Mark({ outcome, size = 14 }: { outcome: Outcome; size?: number }
 }
 
 export function Logo({ size = 24 }: { size?: number }) {
-  return <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true"><g fill="currentColor"><rect x="1" y="1" width="10" height="10" rx="2.800" /><rect x="1" y="13" width="10" height="10" rx="2.800" /><rect x="13" y="13" width="10" height="10" rx="2.800" /></g><rect x="13" y="1" width="10" height="10" rx="2.800" fill="var(--fail)" /></svg>;
+  return <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true"><g fill="currentColor"><rect x="1" y="1" width="10" height="10" rx="2.800" /><rect x="1" y="13" width="10" height="10" rx="2.800" /><rect x="13" y="13" width="10" height="10" rx="2.800" /></g><rect x="13" y="1" width="10" height="10" rx="2.800" className="brand-spot" /></svg>;
 }
 
 /** Sets locators and code in monospace inside an otherwise plain sentence. */

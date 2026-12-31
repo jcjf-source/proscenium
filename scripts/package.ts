@@ -22,7 +22,7 @@ await build({ root: join(root, 'web'), configFile: join(root, 'vite.config.ts'),
 execFileSync('npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund', { cwd: app, shell: true, stdio: 'inherit' });
 await rm(join(app, 'node_modules', '.bin'), { recursive: true, force: true });
 // The interface has these built in, so their licences travel with it.
-for (const name of ['react', 'react-dom', 'scheduler', '@fontsource-variable/instrument-sans', '@fontsource-variable/jetbrains-mono']) {
+for (const name of ['react', 'react-dom', 'scheduler', '@fontsource-variable/archivo', '@fontsource-variable/jetbrains-mono']) {
   await cp(join(root, 'node_modules', name, 'LICENSE'), join(app, 'dist', 'licenses', `${name.split('/').pop()}.txt`));
 }
 

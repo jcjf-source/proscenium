@@ -11,7 +11,7 @@ import { Connections, type Deps } from './connections.ts';
 import { checkLogin, describeLogin } from './apis.ts';
 import { ApiDocError } from './apidocs.ts';
 import { readTags } from './datadog.ts';
-import { areas, failing, flaky, loadTiles, resetTiles, saveTiles } from './dashboard.ts';
+import { areas, failing, findTests, flaky, loadTiles, resetTiles, saveTiles } from './dashboard.ts';
 import { Docs } from './docs.ts';
 import { runDoctor } from './doctor.ts';
 import { Addresses } from './addresses.ts';
@@ -202,6 +202,7 @@ export function createApp(store: Store, config: Config, deps: Deps & { updater?:
   app.get('/api/dashboard', c => c.json(loadTiles(store.db)));
   app.put('/api/dashboard', async c => { saveTiles(store.db, (await c.req.json<{ tiles?: unknown }>()).tiles); return c.json(loadTiles(store.db)); });
   app.delete('/api/dashboard', c => { resetTiles(store.db); return c.json(loadTiles(store.db)); });
+  app.get('/api/search', c => c.json(findTests(store.db, c.req.query('q') ?? '')));
   /** The pipelines a tile asked for, or all of them. */
   const scope = (c: Context) => {
     const wanted = splitList(c.req.query('pipelines'));

@@ -2,6 +2,20 @@
 
 The section for a version becomes its release notes, and is what people see in the app before they update. Keep it to plain bullet points.
 
+## 1.4.0
+
+- A new look, with Light, Dark and Plum colours. Choose one at the bottom of the menu
+- The dashboard now starts with your pipelines' overall pass rate and how many cron jobs are healthy. If you've arranged your own dashboard it's kept, and you can switch to the new one from there
+- See pass rates as dials, trends, a grid or a table. Choose Customise to pick the pipelines, the order and how many builds to go back
+- Cron jobs show when each one worked, failed or didn't run. Open a job for its recent runs, and the tests that failed since it last worked
+- A pipeline's page starts with its pass rate over time and what's failing
+- The menu is now down the side, or along the bottom on a phone
+- Search for any page, pipeline, run or test with Ctrl K
+- Pass rates now include builds that passed, using the totals Azure DevOps already has. A build that Azure DevOps calls a success is now shown as failing if too few of its tests passed
+- Rerunning a test now asks your own Playwright for it first, the way the Test suite page does, so exactly the right one runs
+- A test that has moved to another file is still found, and its result says so. If it's been renamed, you're told the closest name
+- If the test's file won't load, or your config no longer has the project it failed in, you're told before anything runs
+
 ## 1.3.2
 
 - Fixed failures being called new, or seen before, by comparing them with other pipelines. A run is now only compared with earlier runs of its own pipeline, and the dashboard and run page always agree

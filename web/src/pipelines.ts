@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { BuildStatus, Counts, CronStatus, Outcome, PipelineOverview, PipelineStatus } from '../../shared/types.ts';
-import { meetsMark, passRate, rateText } from '../../shared/pass.ts';
-import { ago, api, plural } from './api.ts';
+import { meetsMark } from '../../shared/pass.ts';
+import { judge, words } from '../../shared/rates.ts';
+import { ago, api } from './api.ts';
 import { fractionOf, type Downloads } from './Downloads.tsx';
 
 export interface Pipelines { data: PipelineOverview | null; error: string | null; reload: () => void; check: () => Promise<void>; seen: () => Promise<void> }
@@ -22,23 +23,6 @@ export function usePipelines(arrived: string): Pipelines {
     return () => { clearInterval(timer); document.removeEventListener('visibilitychange', look); };
   }, [ask, waiting]);
   return { data, error, reload: useCallback(() => void ask(), [ask]), check: useCallback(() => ask('/api/pipelines/overview', 'POST'), [ask]), seen: useCallback(() => ask('/api/pipelines/seen', 'POST'), [ask]) };
-}
-
-const many = (n: number) => n.toLocaleString('en');
-const words = (c: Counts) => {
-  if (!c.failed) return c.flaky ? `${many(c.flaky)} flaky` : `${plural(c.passed, 'test')} passed`;
-  return `${many(c.failed)} failed, ${rateText(passRate(c)!)} passed`;
-};
-const results: Record<string, string> = { succeeded: 'Succeeded', failed: 'Build failed', partiallySucceeded: 'Partly succeeded', canceled: 'Cancelled' };
-const broke = (b: BuildStatus) => b.result === 'failed' || b.result === 'partiallySucceeded';
-
-/** How a build did against the pass mark. `unsure` means it failed, but how many tests passed isn't known yet. */
-function judge(b: BuildStatus, mark: number): { state: 'ok' | 'bad' | 'unsure' | 'unknown'; text: string; counts: Counts | null } {
-  if (b.run) return { state: meetsMark(b.run.counts, mark) ? 'ok' : 'bad', text: words(b.run.counts), counts: b.run.counts };
-  if (!broke(b)) return { state: b.result === 'succeeded' ? 'ok' : 'unknown', text: results[b.result] ?? 'Result unknown', counts: null };
-  // With no failed tests, something else broke the build, and no percentage excuses that.
-  if (b.tests?.failed) return { state: meetsMark(b.tests, mark) ? 'ok' : 'bad', text: words(b.tests), counts: b.tests };
-  return { state: !b.tests && b.report && mark < 100 ? 'unsure' : 'bad', text: results[b.result], counts: null };
 }
 
 export interface Standing { icon: CronStatus; bad: boolean; /** The build failed, but its results are needed to say whether that counts. */ unsure: boolean; text: string; detail: string; counts: Counts | null; runId: string | null }

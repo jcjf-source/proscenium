@@ -1,11 +1,9 @@
-import '@fontsource-variable/instrument-sans/index.css';
+import '@fontsource-variable/archivo/wdth.css';
 import '@fontsource-variable/jetbrains-mono/index.css';
 import './styles.css';
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { ImportResult } from '../../shared/types.ts';
-import { plural } from './api.ts';
-import { Logo } from './bits.tsx';
 import { ConnectionsPage } from './ConnectionsPage.tsx';
 import { CronPage } from './CronPage.tsx';
 import { DashboardPage } from './DashboardPage.tsx';
@@ -18,6 +16,7 @@ import { PipelinesPage } from './PipelinesPage.tsx';
 import { RulesPage } from './RulesPage.tsx';
 import { RunPage } from './RunPage.tsx';
 import { SettingsPage } from './SettingsPage.tsx';
+import { pageName, Search, Shell } from './Shell.tsx';
 import { RunsPage } from './RunsPage.tsx';
 import { SuitePage } from './SuitePage.tsx';
 import { TestPage } from './TestPage.tsx';
@@ -27,7 +26,7 @@ const read = () => location.hash.replace(/^#\/?/, '').split('/');
 
 function App() {
   const [route, setRoute] = useState(read);
-  const [theme, setTheme] = useState(document.documentElement.dataset.theme);
+  const [searching, setSearching] = useState(false);
   const [files, setFiles] = useState<File[] | null>(null);
   const [pdfs, setPdfs] = useState<File[]>([]);
   const [dragging, setDragging] = useState(false);
@@ -41,13 +40,20 @@ function App() {
   const fresh = pipelines.data?.newCount ?? 0;
   const current = downloads.list.find(d => d.state === 'downloading');
   const percent = current ? fractionOf(current) : null;
-  const title = `${percent === null ? '' : `${Math.floor(percent * 100)}% · `}Proscenium`;
+  const title = `${percent === null ? '' : `${Math.floor(percent * 100)}% · `}${pageName(route[0])} · Proscenium`;
   useEffect(() => { document.title = title; }, [title]);
 
   useEffect(() => {
-    const go = () => { setRoute(read()); scrollTo(0, 0); };
+    const go = () => { setRoute(read()); scrollTo(0, 0); document.getElementById('content')?.focus({ preventScroll: true }); };
     addEventListener('hashchange', go);
     return () => removeEventListener('hashchange', go);
+  }, []);
+
+  useEffect(() => {
+    // Dialogs keep the keyboard to themselves.
+    const keys = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k' && !document.querySelector('dialog[open]')) { e.preventDefault(); setSearching(true); } };
+    addEventListener('keydown', keys);
+    return () => removeEventListener('keydown', keys);
   }, []);
 
   useEffect(() => {
@@ -71,12 +77,6 @@ function App() {
     return () => { removeEventListener('dragenter', enter); removeEventListener('dragleave', leave); removeEventListener('dragover', over); removeEventListener('drop', drop); };
   }, []);
 
-  const flip = () => {
-    const next = theme === 'light' ? 'dark' : 'light';
-    document.documentElement.dataset.theme = next;
-    localStorage.setItem('theme', next);
-    setTheme(next);
-  };
   const done = (result: ImportResult) => {
     setFiles(null);
     setVersion(v => v + 1);
@@ -86,17 +86,12 @@ function App() {
 
   return (
     <>
-      <header className="bar">
-        <a className="brand" href="#/"><Logo />Proscenium</a>
-        <nav aria-label="Main"><a href="#/" aria-current={page === '' ? 'page' : undefined}>Dashboard</a><a href="#/runs" aria-current={page === 'runs' ? 'page' : undefined}>Runs</a><a href="#/suite" aria-current={page === 'suite' ? 'page' : undefined}>Test suite</a><a href="#/pipelines" aria-current={page === 'pipelines' ? 'page' : undefined}>Pipelines{fresh > 0 && <span className="badge" title={`${plural(fresh, 'new build')} with test reports`}>{fresh}<span className="sr"> new</span></span>}</a><a href="#/cron" aria-current={page === 'cron' ? 'page' : undefined}>Cron jobs</a><a href="#/rules" aria-current={page === 'rules' ? 'page' : undefined}>Rules</a><a href="#/docs" aria-current={page === 'docs' ? 'page' : undefined}>API docs</a><a href="#/connections" aria-current={page === 'connections' || page === 'settings' || page === 'environments' ? 'page' : undefined}>Connections</a></nav>
-        <button className="icon" onClick={flip} aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`} title={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`}>
-          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.700" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            {theme === 'light' ? <path d="M16.500 11.800A7 7 0 0 1 8.200 3.500a7 7 0 1 0 8.300 8.300z" /> : <><circle cx="10" cy="10" r="3.400" /><path d="M10 2v1.600M10 16.400V18M2 10h1.600M16.400 10H18M4.350 4.350l1.130 1.130M14.520 14.520l1.130 1.130M4.350 15.650l1.130-1.130M14.520 5.480l1.130-1.130" /></>}
-          </svg>
-        </button>
-      </header>
+      <Shell page={page} fresh={fresh} onSearch={() => setSearching(true)} />
+      <div id="content" tabIndex={-1}>
       <UpdateBanner status={updates.status} onOpen={() => setUpdating(true)} />
-      {page === 'runs' && id ? <RunPage key={id + (extra ?? '')} id={id} pattern={extra} /> : page === 'runs' ? <RunsPage key={version} pipelines={pipelines.data?.pipelines ?? []} arrived={arrived} onImport={() => setFiles([])} /> : page === 'tests' && id ? <TestPage id={id} /> : page === 'pipelines' ? <PipelinesPage id={id} pipelines={pipelines} downloads={downloads} /> : page === 'cron' ? <CronPage id={id} /> : page === 'rules' ? <RulesPage area={id} /> : page === 'docs' ? <DocsPage id={id} dropped={pdfs} onTaken={() => setPdfs([])} /> : page === 'settings' ? <SettingsPage /> : page === 'environments' ? <EnvironmentsPage /> : page === 'suite' ? <SuitePage tab={id} /> : page === 'connections' ? <ConnectionsPage updates={updates} onUpdate={() => setUpdating(true)} /> : <DashboardPage key={`home${version}`} pipelines={pipelines} downloads={downloads} arrived={arrived} />}
+      {page === 'runs' && id ? <RunPage key={id + (extra ?? '')} id={id} pattern={extra} /> : page === 'runs' ? <RunsPage key={version} pipelines={pipelines.data?.pipelines ?? []} arrived={arrived} onImport={() => setFiles([])} /> : page === 'tests' && id ? <TestPage id={id} /> : page === 'pipelines' ? <PipelinesPage id={id} pipelines={pipelines} downloads={downloads} /> : page === 'cron' ? <CronPage id={id} job={extra} /> : page === 'rules' ? <RulesPage area={id} /> : page === 'docs' ? <DocsPage id={id} dropped={pdfs} onTaken={() => setPdfs([])} /> : page === 'settings' ? <SettingsPage /> : page === 'environments' ? <EnvironmentsPage /> : page === 'suite' ? <SuitePage tab={id} /> : page === 'connections' ? <ConnectionsPage updates={updates} onUpdate={() => setUpdating(true)} /> : <DashboardPage key={`home${version}`} pipelines={pipelines} downloads={downloads} arrived={arrived} />}
+      </div>
+      {searching && <Search pipelines={pipelines.data?.pipelines ?? []} onClose={() => setSearching(false)} />}
       {page !== 'pipelines' && <DownloadDock downloads={downloads} />}
       {updating && <UpdateDialog updates={updates} onClose={() => setUpdating(false)} />}
       {files && <ImportDialog files={files} onFiles={setFiles} onClose={() => setFiles(null)} onDone={done} />}

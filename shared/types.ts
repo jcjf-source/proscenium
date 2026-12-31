@@ -108,7 +108,7 @@ export interface BuildStatus {
   /** Whether it seems to hold a test report. Null when that isn't known. */
   report: boolean | null; size: number | null; isNew: boolean;
   run: { id: string; counts: Counts } | null;
-  /** Totals the pipeline published to Azure DevOps, known without importing anything. Only looked up when a build didn't succeed. */
+  /** Totals the pipeline published to Azure DevOps, known without importing anything. */
   tests: Counts | null;
 }
 export interface PipelineStatus extends PipelineSource {
@@ -125,7 +125,7 @@ export interface PipelineStatus extends PipelineSource {
 }
 export interface PipelineOverview { checking: boolean; checkedAt: number | null; newCount: number; passMark: number; pipelines: PipelineStatus[] }
 
-export type TileType = 'pipelines' | 'failing' | 'trend' | 'flaky' | 'runs' | 'cron' | 'areas' | 'coming';
+export type TileType = 'overall' | 'health' | 'rates' | 'pipelines' | 'failing' | 'trend' | 'flaky' | 'runs' | 'cron' | 'areas' | 'coming';
 export interface Tile {
   id: string; type: TileType;
   /** Columns out of 6. */
@@ -136,7 +136,12 @@ export interface Tile {
   days: 7 | 14 | 30 | 90;
   /** The cron dashboard it shows. */
   cron: string | null;
+  /** For pass rates: whether to leave out pipelines that meet their pass mark, what comes first, and how many builds to go back. */
+  below: boolean; order: 'lowest' | 'newest' | 'name'; builds: 10 | 20 | 30;
+  /** For cron jobs: how far back, and whether to leave out healthy ones. */
+  range: CronRange; problems: boolean;
 }
+export interface FoundTest { id: number; title: string; file: string; project: string; outcome: Outcome; run: string }
 export interface FailingView {
   runs: { id: string; name: string; startedAt: number }[];
   items: { fingerprint: string; headline: string; tests: number; /** Runs in a row it has failed in, up to this one. */ streak: number; isNew: boolean; /** Whether there were earlier runs of its pipelines to compare with. */ compared: boolean; where: { runId: string; name: string; tests: number; testId: number; title: string }[] }[];

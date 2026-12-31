@@ -20,7 +20,13 @@ The check sends nothing about you or your data. To turn it off, set `PROSCENIUM_
 
 ## Dashboard
 
-The first page shows every pipeline, with the failing ones first, and tiles for what's failing now, flaky tests, recent runs, cron jobs and more. Choose **Edit dashboard** to add, remove, resize or drag tiles. **Options** on a tile sets its title and which pipelines it covers, so you can have one tile per team or per product.
+The first page starts with the pass rate across all your pipelines and how many cron jobs are healthy. Below that are each pipeline's pass rate, as dials, trends, a grid or a table, and when each cron job ran. Open any pipeline or job for more.
+
+Choose **Customise** to add, remove, resize or drag tiles, including ones for what's failing now, flaky tests and recent runs. **Options** on a tile sets its title and which pipelines it covers, so you can have one tile per team or per product. On **Pass rates** it also sets the order, how many builds to go back, and whether to show only pipelines below the pass mark.
+
+The overall pass rate adds up the newest build of each pipeline from the last 14 days. A pipeline whose test results aren't known is left out, and the tile says so.
+
+Press **Ctrl K** to search for a page, pipeline, run or test. Choose **Light**, **Dark** or **Plum** at the bottom of the menu.
 
 The state of a pipeline comes from its newest finished build. Test counts, errors and flaky tests need that build's results to be imported.
 
@@ -87,6 +93,7 @@ RERUN_1_SET_BASE_URL=https://test.example.com
 - After a rerun, Proscenium checks the address the test really used and warns you if it looks like a different environment.
 - The test runs for real, so anything it creates or changes stays. Sign-in steps it depends on run first.
 - Values whose names contain words such as `PASSWORD`, `TOKEN` or `KEY`, here or in the environment's own `.env` file, are hidden in the saved results, but a trace can still show what was typed.
+- Before a rerun, Proscenium asks your own Playwright for the test, as the Test suite page does. If the test has moved to another file it's still found, and if it's been renamed you're told the closest name.
 - Reruns have their own trace and evidence. They don't count towards your run history, and the last 5 are kept.
 
 ## Checking your test suite

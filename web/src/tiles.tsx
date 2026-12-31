@@ -3,27 +3,34 @@ import type { AreaTotal, CronDashboard, CronView, FailingView, FlakyView, Pipeli
 import { ago, plural, useApi, when } from './api.ts';
 import { CountsBar, Headline, Mark } from './bits.tsx';
 import { cronWords, StatusDot } from './CronPage.tsx';
+import { Health, Strips } from './cron.tsx';
 import type { Downloads } from './Downloads.tsx';
 import { HistoryChart } from './History.tsx';
 import { PipelineRows } from './PipelineRows.tsx';
 import { standing } from './pipelines.ts';
+import { Overall, Rates, type Series } from './rates.tsx';
 import { tagText } from './TagPicker.tsx';
 import { today } from './RuleBits.tsx';
 
 export const kinds: Record<TileType, { name: string; about: string; width: Tile['width'] }> = {
+  overall: { name: 'Pipeline pass rate', about: 'Every pipeline as one percentage, day by day', width: 4 },
+  health: { name: 'Cron jobs healthy', about: 'How many scheduled jobs are fine, and which aren’t', width: 2 },
+  rates: { name: 'Pass rates', about: 'Each pipeline’s pass rate, as dials, trends, a grid or a table', width: 6 },
   pipelines: { name: 'Pipelines', about: 'Each pipeline’s latest result and recent builds', width: 6 },
   failing: { name: 'Failing tests', about: 'Errors in the latest results, and how long they’ve been there', width: 3 },
   trend: { name: 'Failures by run', about: 'Failed and flaky tests over time', width: 3 },
   flaky: { name: 'Flaky tests', about: 'Tests that keep needing a retry to pass', width: 3 },
   runs: { name: 'Latest runs', about: 'The newest results you’ve imported', width: 3 },
-  cron: { name: 'Cron jobs', about: 'Scheduled jobs that are failing or late, from Datadog', width: 3 },
+  cron: { name: 'Cron jobs', about: 'When each scheduled job ran, failed or was missed, from Datadog', width: 6 },
   areas: { name: 'Platform areas affected', about: 'ISAs, pensions, client money and others with failing tests', width: 3 },
   coming: { name: 'Rule changes coming up', about: 'Dates from the UK rulebook that tests may need to be ready for', width: 3 },
 };
 /** Tiles that can be limited to some pipelines. */
-export const byPipeline: ReadonlySet<TileType> = new Set(['pipelines', 'failing', 'trend', 'flaky', 'runs', 'areas']);
+export const byPipeline: ReadonlySet<TileType> = new Set(['overall', 'rates', 'pipelines', 'failing', 'trend', 'flaky', 'runs', 'areas']);
 
-interface Shared { tile: Tile; pipelines: PipelineStatus[]; downloads: Downloads; /** Changes when there may be something new to show. */ stamp: string }
+interface Shared { tile: Tile; pipelines: PipelineStatus[]; downloads: Downloads; /** Changes when there may be something new to show. */ stamp: string; series: Series[]; title: string; editing: boolean }
+/** These are big enough to stand on the page without a box, and show their own title. */
+export const isPlain = (t: Tile) => t.type === 'overall' || t.type === 'health' || t.type === 'rates' || (t.type === 'cron' && t.width >= 4);
 
 function useFresh<T>(path: string, stamp: string) {
   const result = useApi<T>(path);
@@ -31,11 +38,11 @@ function useFresh<T>(path: string, stamp: string) {
   useEffect(() => { reload(); }, [stamp, reload]);
   return result;
 }
-const query = (tile: Tile, more = '') => `?pipelines=${tile.pipelines.join()}${more}`;
+const query = (tile: Pick<Tile, 'pipelines'>, more = '') => `?pipelines=${tile.pipelines.join()}${more}`;
 const Quiet = ({ children }: { children: ReactNode }) => <p className="faint">{children}</p>;
 const State = ({ error }: { error: string | null }) => (error ? <p className="error">{error}</p> : <p className="faint" role="status">Loading…</p>);
 
-function Failing({ tile, stamp }: Shared) {
+export function Failing({ tile, stamp }: { tile: Pick<Tile, 'pipelines'>; stamp: string }) {
   const { data, error } = useFresh<FailingView>(`/api/dashboard/failing${query(tile)}`, stamp);
   if (!data) return <State error={error} />;
   if (!data.runs.length) return <Quiet>Nothing to show until some results are imported.</Quiet>;
@@ -92,10 +99,10 @@ function Cron({ tile }: Shared) {
   const board = setup.dashboards.find(d => d.id === tile.cron) ?? setup.dashboards[0];
   if (!setup.ready) return <Quiet>Datadog isn’t set up yet. Add your site and keys in <a href="#/settings">Settings</a>.</Quiet>;
   if (!board) return <Quiet>There are no cron dashboards yet. <a href="#/cron">Make one</a></Quiet>;
-  return <CronBoard key={board.id} board={board} />;
+  return <CronBoard key={board.id} board={board} range={tile.range} />;
 }
-function CronBoard({ board }: { board: CronDashboard }) {
-  const { data, error, reload } = useApi<CronView>(`/api/cron/${board.id}/view?range=24h`);
+function CronBoard({ board, range }: { board: CronDashboard; range: Tile['range'] }) {
+  const { data, error, reload } = useApi<CronView>(`/api/cron/${board.id}/view?range=${range}`);
   useEffect(() => { const timer = setInterval(() => { if (!document.hidden) reload(); }, 60_000); return () => clearInterval(timer); }, [reload]);
   if (!data) return <State error={error} />;
   const rank = { failed: 0, late: 1, unknown: 2, running: 3, suspended: 4, ok: 5 };
@@ -131,13 +138,17 @@ export function TileBody(props: Shared) {
   const { tile, pipelines, downloads } = props;
   const chosen = tile.pipelines.length ? pipelines.filter(p => tile.pipelines.includes(p.id)) : pipelines;
   if (byPipeline.has(tile.type) && tile.pipelines.length && !chosen.length) return <Quiet>The pipelines this showed have been removed. Edit the dashboard to choose others.</Quiet>;
+  const mine = tile.pipelines.length ? props.series.filter(s => s.id && tile.pipelines.includes(s.id)) : props.series;
   switch (tile.type) {
+    case 'overall': return <Overall series={mine} title={props.title} />;
+    case 'health': return <Health tile={tile} title={props.title} />;
+    case 'rates': return <Rates tile={tile} series={mine} title={props.title} editing={props.editing} />;
     case 'pipelines': return pipelines.length ? <PipelineRows pipelines={failingFirst(chosen)} downloads={downloads} /> : <Quiet>No pipelines yet. <a href="#/pipelines">Add your pipelines</a></Quiet>;
     case 'failing': return <Failing {...props} />;
     case 'trend': return <Trend {...props} />;
     case 'flaky': return <Flaky {...props} />;
     case 'runs': return <Runs {...props} />;
-    case 'cron': return <Cron {...props} />;
+    case 'cron': return isPlain(tile) ? <Strips tile={tile} title={props.title} editing={props.editing} /> : <Cron {...props} />;
     case 'areas': return <Areas {...props} />;
     case 'coming': return <Coming />;
   }

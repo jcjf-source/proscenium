@@ -1,2 +1,5 @@
 // Runs before first paint so the page never flashes the wrong theme.
-document.documentElement.dataset.theme = localStorage.getItem('theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+{
+  const kept = localStorage.getItem('theme');
+  document.documentElement.dataset.theme = ['light', 'dark', 'plum'].includes(kept) ? kept : matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+}

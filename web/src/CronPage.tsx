@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import type { CronCell, CronDashboard, CronJob, CronRange, CronStatus, CronView, TagChoice } from '../../shared/types.ts';
+import type { CronCell, CronDashboard, CronJob, CronRange, CronStatus, CronView, RunSummary, TagChoice } from '../../shared/types.ts';
 import { ago, api, plural, useApi, when } from './api.ts';
-import { Problem } from './bits.tsx';
+import { Mark, Problem } from './bits.tsx';
+import { jobLink, TickKey, Ticks } from './cron.tsx';
 import { CronEditor } from './CronEditor.tsx';
 import { TagPickers } from './TagPicker.tsx';
 
@@ -41,7 +42,7 @@ function Board({ dashboard, onEdit, onTags }: { dashboard: CronDashboard; onEdit
     <>
       <header className="cron-head">
         <div><h1>{title}</h1><p>{data ? <>{bad > 0 && odd > 0 && `${odd} more to check. `}Updated {new Date(data.to).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}, and every minute while this is open.</> : !error && 'Asking Datadog…'}</p></div>
-        <div><div className="switch" role="group" aria-label="Period">{(['24h', '7d'] as const).map(r => <button key={r} aria-pressed={range === r} onClick={() => setRange(r)}>{r === '24h' ? '24 hours' : '7 days'}</button>)}</div><button className="button quiet" onClick={onEdit}>Edit</button></div>
+        <div><Period range={range} onChange={setRange} /><button className="button quiet" onClick={onEdit}>Edit</button></div>
       </header>
       <TagPickers value={dashboard} onChange={onTags} />
       {error && <Problem message={error} retry={reload} />}
@@ -49,7 +50,7 @@ function Board({ dashboard, onEdit, onTags }: { dashboard: CronDashboard; onEdit
       {data && jobs.length > 0 && <table className="jobs">
         <thead><tr><th>Job</th><th>Status</th><th>Last success</th><th className="strip-cell"><span className="strip-axis"><span>{range === '24h' ? '24 hours ago' : '7 days ago'}</span><span>Now</span></span></th></tr></thead>
         <tbody>{jobs.map(j => <tr key={j.key}>
-          <td><b>{j.url ? <a href={j.url} target="_blank" rel="noreferrer">{j.name}</a> : j.name}</b><small>{j.group}</small></td>
+          <td><b><a href={jobLink(dashboard.id, j.key)}>{j.name}</a></b><small>{j.group}</small></td>
           <td><div className="job-status"><StatusDot status={j.status} /><div>{cronWords[j.status]}<small>{j.reason}</small></div></div></td>
           <td title={j.lastSuccess ? when(j.lastSuccess) : undefined}>{j.lastSuccess ? ago(j.lastSuccess) : <span className="faint">Unknown</span>}</td>
           <td className="strip-cell"><Strip job={j} from={data.from} to={data.to} /></td>
@@ -60,7 +61,39 @@ function Board({ dashboard, onEdit, onTags }: { dashboard: CronDashboard; onEdit
   );
 }
 
-export function CronPage({ id }: { id?: string }) {
+const Period = ({ range, onChange }: { range: CronRange; onChange: (r: CronRange) => void }) => <div className="switch" role="group" aria-label="Period">{(['24h', '7d'] as const).map(r => <button key={r} aria-pressed={range === r} onClick={() => onChange(r)}>{r === '24h' ? '24 hours' : '7 days'}</button>)}</div>;
+
+/** One job: what it's been doing, and which tests failed while it was broken. */
+function JobPage({ dashboard, name }: { dashboard: CronDashboard; name: string }) {
+  const [range, setRange] = useState<CronRange>('24h');
+  const { data, error, reload } = useApi<CronView>(`/api/cron/${dashboard.id}/view?range=${range}`);
+  const { data: runs } = useApi<RunSummary[]>('/api/runs');
+  useEffect(() => { const timer = setInterval(() => { if (!document.hidden) reload(); }, 60_000); return () => clearInterval(timer); }, [reload]);
+  const job = data?.jobs.find(j => j.key === name), back = <nav className="crumbs" aria-label="Breadcrumb"><a href={`#/cron/${dashboard.id}`}>{dashboard.name}</a></nav>;
+  if (error) return <>{back}<Problem message={error} retry={reload} /></>;
+  if (!data) return <>{back}<p className="faint" role="status">Asking Datadog…</p></>;
+  if (!job) return <>{back}<Problem message="This job isn’t in Datadog’s answer any more. It may have been renamed or removed." /></>;
+  const wrong = job.status === 'failed' || job.status === 'late', since = wrong ? job.lastSuccess : null;
+  const slot = job.history ? (data.to - data.from) / job.history.length : 0;
+  const ran = (job.history ?? []).flatMap((c, i) => (c === 'none' ? [] : [{ at: data.from + i * slot, c }])).reverse();
+  const during = since ? (runs ?? []).filter(r => !r.isSample && r.counts.failed && r.startedAt >= since) : [];
+  return <>
+    {back}
+    <section className="hero rate wide job">
+      <h1><span>{job.name}</span>{job.reason || cronWords[job.status]}</h1>
+      <p>{[job.group, job.lastSuccess ? `last worked ${ago(job.lastSuccess)}` : null].filter(Boolean).join(', ')}</p>
+      {job.history ? <><Ticks job={job} from={data.from} to={data.to} /><p className="ridge-axis"><span>{when(data.from)}</span><span>Now</span></p></> : <p>Monitors don’t say when a job ran, only whether it’s all right.</p>}
+      <div className="row"><Period range={range} onChange={setRange} />{job.url && <a className="button accent" href={job.url} target="_blank" rel="noreferrer">Open in Datadog</a>}</div>
+    </section>
+    {job.history && <TickKey jobs={[job]} />}
+    <div className="job-parts">
+      {job.history && <section><h2>Recent runs</h2>{ran.length ? <table><thead><tr><th scope="col">Around</th><th scope="col">Result</th></tr></thead><tbody>{ran.slice(0, 10).map(r => <tr key={r.at}><td>{when(r.at)}</td><td><span className="result"><StatusDot status={r.c === 'failed' || r.c === 'mixed' ? 'failed' : r.c === 'ok' ? 'ok' : 'unknown'} />{cellWords[r.c]}</span></td></tr>)}</tbody></table> : <p className="faint">It hasn’t run in this time.</p>}</section>}
+      {since !== null && <section><h2>Tests that failed since it last worked</h2>{during.length ? <><ul className="lines">{during.slice(0, 6).map(r => <li key={r.id}><Mark outcome="failed" /><div><a href={`#/runs/${r.id}`}>{r.name}</a><small>{plural(r.counts.failed, 'failed test')}, {ago(r.startedAt)}</small></div></li>)}</ul><p className="faint">They failed at a similar time, which doesn’t mean this job caused it.</p></> : <p className="faint">None of the runs you’ve imported.</p>}</section>}
+    </div>
+  </>;
+}
+
+export function CronPage({ id, job }: { id?: string; job?: string }) {
   const { data, error, reload } = useApi<{ ready: boolean; dashboards: CronDashboard[]; usual: TagChoice }>('/api/cron');
   const [editing, setEditing] = useState<CronDashboard | 'new' | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -78,6 +111,7 @@ export function CronPage({ id }: { id?: string }) {
   };
   const found = data.dashboards.find(d => d.id === id) ?? data.dashboards[0];
   const current = found && { ...found, ...chosen[found.id] };
+  if (current && job && data.ready) return <main className="page"><JobPage key={job} dashboard={current} name={decodeURIComponent(job)} /></main>;
   return (
     <main className="page">
       {data.dashboards.length > 0 && <nav className="cron-bar" aria-label="Cron dashboards">{data.dashboards.map(d => <a key={d.id} href={`#/cron/${d.id}`} aria-current={d.id === current?.id ? 'page' : undefined}>{d.name}</a>)}<button className="button quiet push" onClick={() => setEditing('new')}>New dashboard</button></nav>}
