@@ -164,7 +164,7 @@ export async function findWays(input: { root: string; configs: string[]; build: 
 }
 
 /** The top of the repository, where pipelines usually are. */
-async function repoTop(folder: string): Promise<string> {
+export async function repoTop(folder: string): Promise<string> {
   for (let at = resolve(folder), i = 0; i < 5; i++) { if (existsSync(join(at, '.git'))) return at; const up = dirname(at); if (up === at) break; at = up; }
   return resolve(folder);
 }

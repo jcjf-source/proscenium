@@ -295,6 +295,39 @@ export interface SettingsView {
   /** Names of other things in the file. */
   others: string[];
 }
+/** A piece of an address, and where in the code it came from. */
+export interface AddressPart {
+  text: string;
+  /** `setting` is from a JSON or YAML file, `config` is Playwright's own answer. `unknown` pieces can't be known without running the test. */
+  kind: 'text' | 'variable' | 'setting' | 'config' | 'unknown' | 'hidden';
+  name: string | null; file: string | null; line: number | null;
+}
+export interface Address {
+  kind: 'base' | 'page' | 'call'; method: string | null;
+  text: string; parts: AddressPart[]; /** Whether every piece is known. */ whole: boolean; host: string | null;
+  file: string | null; line: number | null;
+  /** The functions between the test and here. */
+  via: string[];
+  /** It depends on something that isn't known. */
+  sometimes: boolean;
+}
+export interface TestAddresses {
+  /** Why there's nothing to show, if so. */
+  problem: string | null;
+  environment: string | null;
+  /** Whether Playwright was asked. If not, this is only what the code shows. */
+  asked: boolean;
+  base: Address | null; opens: Address[]; notes: string[];
+  /** Where the test went when it failed, and whether that fits. Null when it can't be compared. */
+  used: string[]; verdict: 'same' | 'different' | null;
+}
+export interface AddressBook {
+  folder: string | null; setup: string | null;
+  environments: { name: string; variant: string | null; problem: string | null; projects: { name: string; base: Address | null }[]; others: { address: Address; tests: number }[]; notes: string[] }[];
+  /** Found, but not allowed for reruns, so not looked into. */
+  waiting: string[];
+  tests: number;
+}
 export interface RerunOption {
   id: string; name: string;
   /** What tells it apart from other ways to run on the same environment, such as the type of user. */
@@ -314,6 +347,8 @@ export type RerunView = { status: 'off' } | {
   environments: RerunOption[];
   /** Environments worked out from the pipeline and the tests' folder, whether or not reruns may use them. */
   found: { environments: { name: string; allowed: boolean; live: boolean }[]; failedIn: string | null; source: 'build' | 'pipeline' | 'config' } | null;
+  /** Whether it's still working out where the test failed. */
+  looking: boolean;
   /** The one the test failed in. */
   chosen: string | null;
   /** Variables the Playwright config reads. */

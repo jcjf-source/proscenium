@@ -45,7 +45,7 @@ export function rerunFolder(own: string | null, repo: string | null, home: strin
   try { const target = repo ? parseRepo(repo) : null; return target?.kind === 'local' ? local(target.path) : null; } catch { return null; }
 }
 
-interface Project { folder: string; config: string; cli: string; version: string }
+export interface Project { folder: string; config: string; cli: string; version: string }
 
 /** Finds the Playwright configs, which may be in a subfolder. */
 async function findConfigs(root: string): Promise<string[]> {
@@ -88,12 +88,15 @@ async function locate(config: string): Promise<Project> {
 }
 
 /** Private values in the environment's own files, so they can be hidden if a test prints them. They're never stored or shown. */
-async function privateValues(root: string, environment: string): Promise<string[]> {
+export async function privateValues(root: string, environment: string): Promise<string[]> {
   const own = [`.env.${environment}`, `${environment}.env`].flatMap(n => [n, `${n}.local`]).concat('.env', '.env.local').map(n => n.toLowerCase());
   const files = await filesIn(root, 3, f => own.includes(f.toLowerCase()));
   const values = await Promise.all(files.map(async f => { try { return Object.entries(parseEnv(await readFile(f, 'utf8'))).filter(([k, v]) => hides(k) && v && v.length >= 6).map(([, v]) => v!); } catch { return []; } }));
   return [...new Set(values.flat())];
 }
+
+/** Somewhere tests can go: an environment, and how to choose it. */
+export interface Place { environment: string; variant: string | null; set: Record<string, string>; project: Project; testProject: string }
 
 /** Everything one rerun needs to know about where it's going. */
 interface Target { name: string; set: Record<string, string>; project: Project; testProject: string; hosts: string[]; /** Says what's wrong when the test didn't go where it was meant to. */ check: (used: string[]) => string | null }
@@ -114,8 +117,9 @@ export function selectTest(test: { file: string; path: string[]; title: string; 
 interface Job { testId: number; environment: string; startedAt: number; child: ChildProcess | null; lines: string[]; stopped: boolean }
 type Row = Record<string, any>;
 
-function stop({ child }: Job) {
-  if (!child?.pid || child.exitCode !== null) return;
+const stop = ({ child }: Job) => { if (child) stopTree(child); };
+export function stopTree(child: ChildProcess) {
+  if (!child.pid || child.exitCode !== null) return;
   // Playwright starts browsers and workers of its own, which have to go too.
   if (process.platform === 'win32') execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
   else try { process.kill(-child.pid, 'SIGTERM'); } catch { /* already gone */ }
@@ -129,7 +133,7 @@ export function allowedEnvironments(db: Store['db']): string[] {
 /** Runs one failing test again, from the user's own checkout, against an environment they've listed. */
 export class Reruns {
   private readonly store: Store;
-  private readonly config: RerunConfig;
+  readonly config: RerunConfig;
   private job: Job | null = null;
   /** Reruns that ended without a result, until the next try. */
   private problems = new Map<number, { message: string; output: string }>();
@@ -204,7 +208,7 @@ export class Reruns {
     const running = this.job && { testId: this.job.testId, environment: this.job.environment, startedAt: this.job.startedAt, lines: this.job.lines.slice(-12) };
     const base = {
       status: 'ok' as const, folder: root, failedAt, chosen: this.match(failedAt)?.id ?? null, environments: environments.map(({ id, name, hosts }): RerunOption => ({ id, name, variant: null, hosts, uses: [], missing: [] })),
-      found: null, reads: [] as string[], code: null, running, problem: this.problems.get(id) ?? null, results: this.results(test), setup: null,
+      found: null, looking: false, reads: [] as string[], code: null, running, problem: this.problems.get(id) ?? null, results: this.results(test), setup: null,
     };
     if (!root) return { ...base, setup: 'Proscenium needs to know where your copy of the tests is.' };
     try {
@@ -216,8 +220,9 @@ export class Reruns {
       const options = usable.filter(w => allowed.includes(w.environment.toLowerCase())).map((w): RerunOption => ({
         id: wayId(w), name: w.environment, variant: w.variant, hosts: [], missing: w.missing.filter(m => !always[m]), uses: Object.entries(w.set).map(([name, value]) => ({ name, value: hides(name) ? null : value })),
       }));
-      const failedIn = ways.failedIn && options.filter(o => o.name === ways.failedIn);
-      const found: Extract<RerunView, { status: 'ok' }>['found'] = usable.length ? { environments: names.map(name => ({ name, allowed: allowed.includes(name.toLowerCase()), live: /^(?:prod|production|live|prd)$|(?:^|[-_])(?:prod|live|prd)(?:$|[-_])/i.test(name) })), failedIn: ways.failedIn, source: ways.source } : null;
+      const known = ways.failedIn ? { name: ways.failedIn, looking: false } : this.recognise(failedAt, await this.placesOf(usable, root, configs).catch(() => []));
+      const failedIn = known.name && options.filter(o => o.name === known.name);
+      const found: Extract<RerunView, { status: 'ok' }>['found'] = usable.length ? { environments: names.map(name => ({ name, allowed: allowed.includes(name.toLowerCase()), live: /^(?:prod|production|live|prd)$|(?:^|[-_])(?:prod|live|prd)(?:$|[-_])/i.test(name) })), failedIn: known.name, source: ways.source } : null;
       const setup = environments.length || found ? null : 'Proscenium couldn’t tell how your Playwright config chooses an environment, so you’ll need to list the ones to use.';
       const project = await locate(configs.length === 1 || usable.length ? pickConfig(root, configs, usable.find(w => w.config)?.config ?? null) : pickConfig(root, configs, null));
       const head = await git(project.folder, 'rev-parse', 'HEAD');
@@ -226,7 +231,7 @@ export class Reruns {
       // The run's commit may belong to the app's repo instead, in which case there's nothing to compare.
       const then = head && /^[0-9a-f]{7,64}$/i.test(test.commit_sha ?? '') ? await git(project.folder, 'rev-parse', '--verify', '--quiet', `${test.commit_sha}^{commit}`) : null;
       return {
-        ...base, folder: project.folder, reads: ways.reads.slice(0, 12), setup, found, environments: [...base.environments, ...options], chosen: base.chosen ?? (failedIn && failedIn.length === 1 ? failedIn[0].id : null),
+        ...base, folder: project.folder, reads: ways.reads.slice(0, 12), setup, found, looking: known.looking, environments: [...base.environments, ...options], chosen: base.chosen ?? (failedIn && failedIn.length === 1 ? failedIn[0].id : null),
         code: head ? { branch: branch === 'HEAD' ? null : branch, revision: head.slice(0, 8), changed, failedOn: then && then !== head ? then.slice(0, 8) : null } : null,
       };
     } catch (e) {
@@ -250,8 +255,7 @@ export class Reruns {
     const way = ways.ways.find(w => wayId(w) === environmentId);
     if (!way || !ways.chooses || this.listed(way.environment) || !this.allowed().includes(way.environment.toLowerCase())) throw new RerunError('Choose an environment to rerun it against.');
     const { environment: name, set, variant } = way, was = ways.failedIn;
-    // Projects are sometimes named after the environment too.
-    const testProject = was && was !== name && named(test.project, ways.names).includes(was) ? test.project.replace(new RegExp(`(^|[^a-z0-9])${was}(?=[^a-z0-9]|$)`, 'i'), (_: string, before: string) => before + name) : test.project;
+    const testProject = projectFor(test.project, ways, name);
     const check = (used: string[]) => {
       const others = [...new Set(used.flatMap(h => named(h, ways.names)))];
       const wrong = others.length ? !others.includes(name) : was !== null && was !== name && used.some(h => failedAt.includes(h));
@@ -298,10 +302,49 @@ export class Reruns {
     stop(this.job);
   }
 
+  /** Recognises an environment by its addresses. Set by the app. */
+  recognise: (hosts: string[], places: Place[]) => { name: string | null; looking: boolean } = () => ({ name: null, looking: false });
+  /** Other things to stop when Proscenium closes. */
+  closing: (() => void)[] = [];
+
+  /** Where a test would go, for working out its addresses. With no environment given, it's the one the test failed in, or just what the code shows. */
+  async place(id: number, environmentId: string | null) {
+    const test = this.find(id), root = this.config.folder;
+    if (!test) return null;
+    if (!root) throw new RerunError('Proscenium needs to know where your copy of the tests is.');
+    const failedAt = await this.failedAt(test), configs = await findConfigs(root), match = this.match(failedAt);
+    const plain = { file: String(test.file), line: Number(test.line), title: String(test.title), path: JSON.parse(test.path) as string[] };
+    const listed = this.config.environments.find(e => e.id === (environmentId ?? match?.id));
+    if (listed) return { test: plain, failedAt, allowed: true, failedHere: listed === match, place: { environment: listed.name, variant: null, set: listed.set, project: await locate(pickConfig(root, configs, null)), testProject: String(test.project) } satisfies Place };
+    const ways = await this.ways(test, root, configs, failedAt), usable = ways.chooses ? ways.ways.filter(w => !this.listed(w.environment)) : [];
+    const way = environmentId ? usable.find(w => wayId(w) === environmentId) : usable.find(w => w.environment === ways.failedIn);
+    if (environmentId && !way) throw new RerunError('That environment isn’t there any more. Reload the page.');
+    const failedIn = ways.failedIn ?? this.recognise(failedAt, await this.placesOf(usable, root, configs)).name;
+    return {
+      test: plain, failedAt, allowed: !!way && this.allowed().includes(way.environment.toLowerCase()), failedHere: !!way && way.environment === failedIn,
+      place: { environment: way?.environment ?? '', variant: way?.variant ?? null, set: way?.set ?? {}, project: await locate(pickConfig(root, configs, way?.config ?? null)), testProject: way ? projectFor(test.project, ways, way.environment) : String(test.project) } satisfies Place,
+    };
+  }
+  private async placesOf(ways: Way[], root: string, configs: string[]): Promise<Place[]> {
+    const allowed = this.allowed();
+    return Promise.all(ways.filter(w => allowed.includes(w.environment.toLowerCase())).map(async w => ({ environment: w.environment, variant: w.variant, set: w.set, project: await locate(pickConfig(root, configs, w.config)), testProject: '' })));
+  }
+  /** Every environment tests may be run against, and the names of those that haven't been allowed. */
+  async places(): Promise<{ places: Place[]; waiting: string[] }> {
+    const root = this.config.folder;
+    if (!root) throw new RerunError('Proscenium needs to know where your copy of the tests is.');
+    const configs = await findConfigs(root);
+    const listed = await Promise.all(this.config.environments.map(async e => ({ environment: e.name, variant: null, set: e.set, project: await locate(pickConfig(root, configs, null)), testProject: '' })));
+    const url = (this.store.db.prepare('SELECT source_url FROM runs WHERE source_url IS NOT NULL AND is_sample = 0 ORDER BY started_at DESC LIMIT 1').get() as Row | undefined)?.source_url ?? null;
+    const ways = await findWays({ root, configs, build: await this.builds(url), hosts: [], project: '' });
+    const names = ways.names.filter(n => !this.listed(n)), allowed = this.allowed();
+    return { places: [...listed, ...await this.placesOf(ways.chooses ? ways.ways.filter(w => names.includes(w.environment)) : [], root, configs)], waiting: ways.chooses ? names.filter(n => !allowed.includes(n.toLowerCase())) : [] };
+  }
+
   get busy() { return this.job !== null; }
 
   /** For when Proscenium closes. */
-  close() { if (this.job) { this.job.stopped = true; stop(this.job); } }
+  close() { for (const c of this.closing) c(); if (this.job) { this.job.stopped = true; stop(this.job); } }
 
   private async run(job: Job, test: Row, target: Target, headed: boolean) {
     const { project, name } = target;
@@ -355,9 +398,14 @@ export class Reruns {
   }
 }
 
+/** Projects are sometimes named after the environment too, so the name changes with it. */
+function projectFor(project: string, ways: Ways, name: string): string {
+  const was = ways.failedIn;
+  return was && was !== name && named(project, ways.names).includes(was) ? project.replace(new RegExp(`(^|[^a-z0-9])${was}(?=[^a-z0-9]|$)`, 'i'), (_: string, before: string) => before + name) : project;
+}
 const wayId = (w: Way) => `found-${createHash('sha1').update(JSON.stringify([w.environment, Object.entries(w.set).sort(), w.config])).digest('hex').slice(0, 10)}`;
 
-const clean = (line: string, secrets: string[]) => secrets.reduce((text, s) => text.replaceAll(s, '[hidden]'), redact(stripAnsi(line))).slice(0, 500);
+export const clean = (line: string, secrets: string[]) => secrets.reduce((text, s) => text.replaceAll(s, '[hidden]'), redact(stripAnsi(line))).slice(0, 500);
 
 async function hostsUsed(output: string): Promise<string[]> {
   const files = (await readdir(output, { recursive: true })).filter(f => /(^|[\\/])trace\.zip$/.test(f)).slice(0, 5);

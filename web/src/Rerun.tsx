@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
-import type { RerunResult, RerunView } from '../../shared/types.ts';
+import { useEffect, useState, type ReactNode } from 'react';
+import type { RerunResult, RerunView, TestAddresses } from '../../shared/types.ts';
+import { AddressText, TestAddressList } from './Addresses.tsx';
 import { ago, api, duration, useApi } from './api.ts';
 import { Headline, Mark } from './bits.tsx';
 
@@ -26,10 +27,11 @@ function Result({ result: r, failedOn }: { result: RerunResult; failedOn?: strin
   </li>;
 }
 
-function Setup({ view }: { view: View }) {
+function Setup({ view, children }: { view: View; children: ReactNode }) {
   const host = view.failedAt[0];
   return <details className="rerun-setup"><summary>Rerun this test on this PC</summary>
     <p>{view.setup}</p>
+    {children}
     {view.environments.length === 0 && <p><a href="#/settings">Open Settings</a>{!view.folder ? ' and fill in the folder to rerun tests from.' : <> and list environments by hand.{host && ` This test failed on ${host}.`}{view.reads.length > 0 && ` Your Playwright config reads ${view.reads.join(', ')}.`}</>}</p>}
   </details>;
 }
@@ -37,13 +39,13 @@ function Setup({ view }: { view: View }) {
 const sources = { build: 'the build this ran in', pipeline: 'the pipeline’s YAML', config: 'your tests’ own files' };
 
 /** Chooses which of the environments found in the pipeline reruns may use. Nothing is allowed until someone says so. */
-function Allowed({ found, onChange }: { found: NonNullable<View['found']>; onChange: (names: string[]) => Promise<void> }) {
+function Allowed({ found, onChange }: { found: NonNullable<View['found']>; onChange: (name: string, allowed: boolean) => Promise<void> }) {
   const on = found.environments.filter(e => e.allowed).map(e => e.name);
   // Starts open when there's something to do, and doesn't close by itself after the first tick.
   const [open, setOpen] = useState(!on.length);
   const flip = (e: { name: string; allowed: boolean; live: boolean }) => {
     if (!e.allowed && e.live && !confirm(`“${e.name}” looks like a live system. Reruns do everything the test does, for real. Allow them there?`)) return;
-    void onChange(e.allowed ? on.filter(n => n !== e.name) : [...on, e.name]);
+    void onChange(e.name, !e.allowed);
   };
   return <details className="rerun-allowed" open={open} onToggle={e => setOpen(e.currentTarget.open)}><summary>Where reruns are allowed</summary>
     <p className="faint">Found in {sources[found.source]}. Reruns do everything the test does, so only tick places where that’s safe.</p>
@@ -64,9 +66,17 @@ export function Rerun({ testId }: { testId: number }) {
     const timer = setInterval(() => { setNow(Date.now()); reload(); }, 1000);
     return () => clearInterval(timer);
   }, [!!running]);
+  const looking = data?.status === 'ok' && data.looking;
+  useEffect(() => {
+    if (!looking) return;
+    const timer = setInterval(reload, 2000);
+    return () => clearInterval(timer);
+  }, [looking]);
+  const target = data?.status === 'ok' && data.folder ? picked ?? data.chosen : null;
+  const addresses = useApi<TestAddresses>(data?.status === 'ok' && data.folder && !looking ? `/api/tests/${testId}/addresses${target ? `?environment=${encodeURIComponent(target)}` : ''}` : null);
   if (error) return <p className="error">{error}</p>;
   if (!data || data.status === 'off') return null;
-  if (data.setup) return <Setup view={data} />;
+  if (data.setup) return <Setup view={data}>{data.folder && <TestAddressList data={addresses.data} error={addresses.error} />}</Setup>;
 
   const send = async (method: 'POST' | 'DELETE', body?: object) => {
     setProblem(null);
@@ -74,10 +84,10 @@ export function Rerun({ testId }: { testId: number }) {
     reload();
   };
   const { environments, failedAt, chosen, code, found } = data;
-  const allow = async (names: string[]) => {
+  const allow = async (name: string, allowed: boolean) => {
     setProblem(null);
-    // Ones found before, but not for this test, are kept.
-    try { await api('/api/reruns/environments', { method: 'PUT', body: JSON.stringify({ names, seen: found!.environments.map(e => e.name) }) }); } catch (e) { setProblem((e as Error).message); }
+    // Only this one is sent, so ticking several quickly doesn't undo any.
+    try { await api('/api/reruns/environments', { method: 'PUT', body: JSON.stringify({ names: allowed ? [name] : [], seen: [name] }) }); addresses.reload(); } catch (e) { setProblem((e as Error).message); }
     reload();
   };
   const blocked = found?.environments.find(e => e.name === found.failedIn && !e.allowed);
@@ -98,13 +108,15 @@ export function Rerun({ testId }: { testId: number }) {
           <label className="tick"><input type="checkbox" checked={headed} onChange={e => setHeaded(e.target.checked)} /> Show the browser</label>
           <button className="button" disabled={!choice || !!running}>Rerun this test</button>
         </form>}
+        {choice && addresses.data?.base && <p className="goes-to">Goes to <AddressText address={addresses.data.base} /></p>}
         {choice && choice.uses.length > 0 && <p className="faint">Runs with {choice.uses.map((u, i) => <span key={u.name}>{i > 0 && ', '}<code>{u.name}{u.value !== null && `=${u.value}`}</code></span>)}, from {sources[found!.source]}.</p>}
         {choice && choice.missing.length > 0 && <p className="note">The pipeline also sets {choice.missing.join(', ')}, but Proscenium can’t see the value. If your tests need it, add {choice.missing.length === 1 ? 'it' : 'them'} as extra variables for reruns in <a href="#/settings">Settings</a>.</p>}
         {running && <p className="faint">Another test is being rerun. This one can start when it finishes.</p>}
         {blocked && <p className="note">This test failed on {blocked.name}, where reruns aren’t allowed yet. Tick it below to run the test there.</p>}
-        {!failedIn && !blocked && environments.length > 0 && <p className="note">{found?.failedIn ? `This test failed on ${found.failedIn}. The pipeline runs it there in more than one way, so choose one.` : failedAt.length && !found ? `This test failed against ${failedAt[0]}, which isn’t one of the environments in Settings. Add it there to rerun the test in the same place.` : 'Proscenium can’t tell which environment this test failed in, so choose one.'}</p>}
+        {!failedIn && !blocked && !looking && environments.length > 0 && <p className="note">{found?.failedIn ? `This test failed on ${found.failedIn}. The pipeline runs it there in more than one way, so choose one.` : failedAt.length && !found ? `This test failed against ${failedAt[0]}, which isn’t one of the environments in Settings. Add it there to rerun the test in the same place.` : 'Proscenium can’t tell which environment this test failed in, so choose one.'}</p>}
         {failedIn && choice && choice !== failedIn && <p className="note">This test failed on {label(failedIn)}. You’re about to run it on {label(choice)}.</p>}
         {code?.failedOn && <p className="note">Your copy of the tests is at a different version ({code.revision}) from the one that failed ({code.failedOn}).</p>}
+        {looking ? <p className="faint" role="status">Working out where this test failed…</p> : <TestAddressList data={addresses.data} error={addresses.error} />}
         {found && <Allowed found={found} onChange={allow} />}
         <p className="faint">Runs for real, so anything the test creates or changes will stay. Uses your tests in {data.folder}{code && `, ${[code.branch && `branch ${code.branch}`, code.changed && 'with changes you haven’t committed'].filter(Boolean).join(', ')}`}.</p>
       </>}

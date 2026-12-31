@@ -10,7 +10,7 @@ export function ConnectionsPage({ updates, onUpdate }: { updates: Updates; onUpd
   const groups = [...new Set(data?.map(c => c.group))];
   return (
     <main className="page connections">
-      <header className="page-head split"><div><h1>Connections</h1><p>Whether each of your settings works.</p></div><div><a className="button" href="#/settings">Edit settings</a></div></header>
+      <header className="page-head split"><div><h1>Connections</h1><p>Whether each of your settings works.</p></div><div><a className="button quiet" href="#/environments">See environments</a><a className="button" href="#/settings">Edit settings</a></div></header>
       {error && <Problem message={error} retry={reload} />}
       {!data && !error && <p className="faint" role="status">Checking connections…</p>}
       {groups.map(g => <section key={g}><h2>{g}</h2><ul>{data!.filter(c => c.group === g).map(c => (

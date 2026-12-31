@@ -8,10 +8,12 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return body;
 }
 
-export function useApi<T>(path: string) {
-  const [state, setState] = useState<{ path: string; data: T | null; error: string | null }>({ path, data: null, error: null });
+/** Nothing is fetched while the path is null. */
+export function useApi<T>(path: string | null) {
+  const [state, setState] = useState<{ path: string | null; data: T | null; error: string | null }>({ path, data: null, error: null });
   const [version, setVersion] = useState(0);
   useEffect(() => {
+    if (path === null) return;
     const abort = new AbortController();
     api<T>(path, { signal: abort.signal }).then(
       data => { if (!abort.signal.aborted) setState({ path, data, error: null }); },

@@ -14,6 +14,7 @@ import { readTags } from './datadog.ts';
 import { areas, failing, flaky, loadTiles, resetTiles, saveTiles } from './dashboard.ts';
 import { Docs } from './docs.ts';
 import { runDoctor } from './doctor.ts';
+import { Addresses } from './addresses.ts';
 import { root, type Config } from './env.ts';
 import type { StagedFile, Store } from './ingest.ts';
 import { splitList, LinkError } from './links.ts';
@@ -41,6 +42,7 @@ export function createApp(store: Store, config: Config, deps: Deps & { updater?:
   const docs = new Docs(store);
   const reruns = deps.reruns ?? new Reruns(store, config.rerun);
   reruns.builds = url => connections.howItRan(url);
+  const addresses = new Addresses(reruns);
   const app = new Hono();
   const staging = join(config.dataDir, 'staging');
   const uploads = new Map<string, StagedFile[]>();
@@ -114,6 +116,11 @@ export function createApp(store: Store, config: Config, deps: Deps & { updater?:
     const view = await reruns.view(Number(c.req.param('id')));
     return view ? c.json(view) : c.json({ error: 'This test doesn’t exist any more.' }, 404);
   });
+  app.get('/api/tests/:id/addresses', async c => {
+    const found = await addresses.forTest(Number(c.req.param('id')), c.req.query('environment') || null, c.req.query('fresh') === '1');
+    return found ? c.json(found) : c.json({ error: 'This test doesn’t exist any more.' }, 404);
+  });
+  app.get('/api/addresses', async c => c.json(await addresses.book(c.req.query('fresh') === '1')));
   app.put('/api/reruns/environments', async c => { const { names, seen } = await c.req.json<{ names?: unknown; seen?: unknown }>(); reruns.allow(names, seen); return c.json({ ok: true }); });
   app.post('/api/tests/:id/rerun', async c => {
     const { environment, headed } = await c.req.json<{ environment?: unknown; headed?: unknown }>();

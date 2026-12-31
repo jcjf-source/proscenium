@@ -89,6 +89,16 @@ RERUN_1_SET_BASE_URL=https://test.example.com
 - Values whose names contain words such as `PASSWORD`, `TOKEN` or `KEY`, here or in the environment's own `.env` file, are hidden in the saved results, but a trace can still show what was typed.
 - Reruns have their own trace and evidence. They don't count towards your run history, and the last 5 are kept.
 
+## Where your tests go
+
+A failing test's page lists the addresses that test uses, and the **Environments** page (open it from Connections) lists them for every environment. Open an address to see how it's put together, with the file and line each piece comes from. This needs your own copy of the tests with `npm install` done, the same as reruns.
+
+- **The base address comes from Playwright.** Proscenium loads your Playwright config for an environment, without loading or running any tests. That runs your own config code, so it's only done where you've allowed reruns.
+- **The steps come from reading your code**: tests, hooks, fixtures, page objects, helpers, and JSON or YAML files. Nothing is run for this, `.env` files aren't opened, and nothing outside your repository is read.
+- Anything that's only known while a test runs, such as an ID, is shown as a gap like `{account.id}`. Very indirect code may only be followed part of the way, so the list can be incomplete.
+- Passwords, tokens and sign-in details in addresses are hidden.
+- If a test failed at an address that doesn't belong to its environment, its page says so. It could be a wrong setting, or a redirect.
+
 ## API docs
 
 Drop a PDF of a system's API documentation anywhere in the app, or add it on the **API docs** page. Proscenium lists the endpoints it finds. Each document has the addresses its system runs at, so several systems can be kept apart. When a test calls one of those addresses and fails, the test's page shows what the document says about the call and the status it returned.

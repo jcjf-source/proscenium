@@ -2,6 +2,16 @@
 
 The section for a version becomes its release notes, and is what people see in the app before they update. Keep it to plain bullet points.
 
+## 1.2.0
+
+- See the addresses a failing test uses, worked out from your Playwright config and your tests' code without running the test. Open one to see how it's put together, and the file and line each piece comes from
+- If a test failed somewhere other than its environment's addresses, its page says so
+- The rerun panel shows the address a rerun will go to before you start it
+- A new Environments page lists the addresses your tests use in each environment. Open it from Connections
+- Proscenium can now recognise the environment a test failed in by its address, even when the address doesn't include the environment's name
+- Fixed: ticking several environments quickly on a failing test's page could undo one of them
+- Your Playwright config is only loaded for environments where you've allowed reruns. Passwords and tokens in addresses are hidden
+
 ## 1.1.4
 
 - Choose what counts as a failing pipeline: set the percentage of tests that has to pass on the Pipelines page. A pipeline can have its own. Until you change it, one failed test still counts as failing
