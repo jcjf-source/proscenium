@@ -2,6 +2,15 @@
 
 The section for a version becomes its release notes, and is what people see in the app before they update. Keep it to plain bullet points.
 
+## 1.4.1
+
+- New Services page, which looks through Datadog for services with errors in their logs, failed traces or alerting monitors, and puts the ones getting worse first. Open one to see what its errors say and where they happened
+- From a run, see which services were failing while its tests ran
+- You can add a Service failures tile to your dashboard
+- More colours: Ocean, Sand, Slate, Midnight and Ember join Light, Dark and Plum. They're now small dots at the bottom of the menu
+- Fixed: the number of healthy cron jobs could run to the edge of its card on the dashboard
+- Fixed: the list of environments on the Settings page was laid out wrongly
+
 ## 1.4.0
 
 - A new look, with Light, Dark and Plum colours. Choose one at the bottom of the menu

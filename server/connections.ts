@@ -4,12 +4,13 @@ import { join } from 'node:path';
 import { AdoClient, AdoError, aFewAtATime, type Az, type Fetcher, type RecentBuild } from './ado.ts';
 import { ImportError, NoReportError } from './archive.ts';
 import { Datadog, readDashboard, readTags } from './datadog.ts';
+import { Hunter } from './hunt.ts';
 import type { Config } from './env.ts';
 import type { BuildRun } from './environments.ts';
 import type { Store } from './ingest.ts';
 import { LinkError, parseAdoLink, parseRepo, type AdoLink } from './links.ts';
 import { TestRepo } from './repo.ts';
-import type { CronDashboard, CronSource, CronView, Download, PipelineBuild, PipelineFound, PipelineNews, PipelineOverview, PipelineSource } from '../shared/types.ts';
+import type { CronDashboard, CronSource, CronView, Download, PipelineBuild, PipelineFound, PipelineNews, PipelineOverview, PipelineSource, TagChoice } from '../shared/types.ts';
 
 export interface Deps { fetch?: Fetcher; az?: Az }
 interface Job extends Omit<Download, 'bytesPerSecond' | 'secondsLeft'> { external: string; cancel: AbortController; moved: number; samples: [at: number, moved: number][] }
@@ -36,6 +37,7 @@ const isMark = (n: unknown): n is number => typeof n === 'number' && n >= 1 && n
 export class Connections {
   readonly ado: AdoClient;
   readonly datadog: Datadog;
+  readonly hunter: Hunter;
   readonly repo: { ok: TestRepo } | { problem: string } | null;
   private readonly config: Config;
   readonly store: Store;
@@ -55,6 +57,7 @@ export class Connections {
     const hosts = config.ado.links.flatMap(l => { try { return [new URL(parseAdoLink(l).base).hostname]; } catch { return []; } }).filter(h => h !== 'github.com');
     this.ado = new AdoClient(config.ado.pat, hosts, deps);
     this.datadog = new Datadog(config.datadog, deps.fetch);
+    this.hunter = new Hunter(this.datadog);
     this.repo = null;
     if (config.testRepo) {
       try { this.repo = { ok: new TestRepo(parseRepo(config.testRepo), config.dataDir, () => this.ado.authorization()) }; } catch (e) { this.repo = { problem: (e as Error).message }; }
@@ -370,6 +373,18 @@ export class Connections {
   dashboards(): CronDashboard[] {
     return this.store.db.prepare('SELECT id, name, sources, tags FROM cron_dashboards ORDER BY created_at').all().map(r => ({ id: String(r.id), name: String(r.name), sources: JSON.parse(String(r.sources)), ...readTags(JSON.parse(String(r.tags ?? '{}'))) }));
   }
+  /** The environment and services to look for failures in, or the usual ones until some are chosen. */
+  hunted(): TagChoice {
+    const row = this.store.db.prepare("SELECT value FROM settings WHERE key = 'hunt'").get() as { value: string } | undefined;
+    if (row) try { return readTags(JSON.parse(row.value)); } catch { /* start again */ }
+    return readTags(this.config.datadog);
+  }
+  saveHunted(input: unknown): TagChoice {
+    const tags = readTags(input);
+    this.store.db.prepare("INSERT INTO settings (key, value) VALUES ('hunt', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(tags));
+    return tags;
+  }
+
   saveDashboard(input: unknown, id?: string): CronDashboard {
     const d = readDashboard(input);
     if (id) {

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useState, type CSSProperties, type ReactNode } from 'react';
 import type { PipelineOverview, PipelineStatus, RunSummary, Tile } from '../../shared/types.ts';
 import { passRate, rateText } from '../../shared/pass.ts';
 import { byDay, pointsOf, runPoints, type Point } from '../../shared/rates.ts';
@@ -25,7 +25,8 @@ const word = (s: Series) => {
   return c.failed ? `${c.failed.toLocaleString('en')} of ${(c.passed + c.failed + c.flaky).toLocaleString('en')} failed` : c.flaky ? `${c.flaky} flaky` : 'All passed';
 };
 const dayName = (ms: number) => new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-const Big = ({ children, unit }: { children: ReactNode; unit: string }) => <span className="big">{children}<small>{unit}</small></span>;
+/** Large digits, sized so that they always fit the card with room to spare. */
+export const Big = ({ children, unit }: { children: ReactNode; unit: string }) => <span className="big" style={{ '--wide': (`${children}`.replace('.', '').length * 0.72 + (`${children}`.includes('.') ? 0.32 : 0) + unit.length * 0.3 + (unit === '%' ? 0.2 : 0)).toFixed(2) } as CSSProperties}>{children}<small>{unit}</small></span>;
 
 /** Every pipeline as one number, with where it's been heading. */
 export function Overall({ series, title }: { series: Series[]; title: string }) {

@@ -29,7 +29,8 @@ export function coreMessage(raw: string): string {
   return (end === -1 ? lines : lines.slice(0, end)).join('\n').trim();
 }
 
-const normalise = (s: string) => s
+/** Leaves out the parts that change each time, such as ids and numbers. */
+export const normalise = (s: string) => s
   .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<id>')
   .replace(/\b[0-9a-f]{12,}\b/gi, '<hex>')
   .replace(/https?:\/\/[^\s"')]+/g, url => url.replace(/[?#].*$/, '').replace(/\/\d+(?=\/|$)/g, '/<n>'))

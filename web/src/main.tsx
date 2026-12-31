@@ -15,6 +15,7 @@ import { usePipelines } from './pipelines.ts';
 import { PipelinesPage } from './PipelinesPage.tsx';
 import { RulesPage } from './RulesPage.tsx';
 import { RunPage } from './RunPage.tsx';
+import { ServicesPage } from './ServicesPage.tsx';
 import { SettingsPage } from './SettingsPage.tsx';
 import { pageName, Search, Shell } from './Shell.tsx';
 import { RunsPage } from './RunsPage.tsx';
@@ -89,7 +90,7 @@ function App() {
       <Shell page={page} fresh={fresh} onSearch={() => setSearching(true)} />
       <div id="content" tabIndex={-1}>
       <UpdateBanner status={updates.status} onOpen={() => setUpdating(true)} />
-      {page === 'runs' && id ? <RunPage key={id + (extra ?? '')} id={id} pattern={extra} /> : page === 'runs' ? <RunsPage key={version} pipelines={pipelines.data?.pipelines ?? []} arrived={arrived} onImport={() => setFiles([])} /> : page === 'tests' && id ? <TestPage id={id} /> : page === 'pipelines' ? <PipelinesPage id={id} pipelines={pipelines} downloads={downloads} /> : page === 'cron' ? <CronPage id={id} job={extra} /> : page === 'rules' ? <RulesPage area={id} /> : page === 'docs' ? <DocsPage id={id} dropped={pdfs} onTaken={() => setPdfs([])} /> : page === 'settings' ? <SettingsPage /> : page === 'environments' ? <EnvironmentsPage /> : page === 'suite' ? <SuitePage tab={id} /> : page === 'connections' ? <ConnectionsPage updates={updates} onUpdate={() => setUpdating(true)} /> : <DashboardPage key={`home${version}`} pipelines={pipelines} downloads={downloads} arrived={arrived} />}
+      {page === 'runs' && id ? <RunPage key={id + (extra ?? '')} id={id} pattern={extra} /> : page === 'runs' ? <RunsPage key={version} pipelines={pipelines.data?.pipelines ?? []} arrived={arrived} onImport={() => setFiles([])} /> : page === 'tests' && id ? <TestPage id={id} /> : page === 'pipelines' ? <PipelinesPage id={id} pipelines={pipelines} downloads={downloads} /> : page === 'services' ? <ServicesPage run={id === 'run' ? extra : undefined} /> : page === 'cron' ? <CronPage id={id} job={extra} /> : page === 'rules' ? <RulesPage area={id} /> : page === 'docs' ? <DocsPage id={id} dropped={pdfs} onTaken={() => setPdfs([])} /> : page === 'settings' ? <SettingsPage /> : page === 'environments' ? <EnvironmentsPage /> : page === 'suite' ? <SuitePage tab={id} /> : page === 'connections' ? <ConnectionsPage updates={updates} onUpdate={() => setUpdating(true)} /> : <DashboardPage key={`home${version}`} pipelines={pipelines} downloads={downloads} arrived={arrived} />}
       </div>
       {searching && <Search pipelines={pipelines.data?.pipelines ?? []} onClose={() => setSearching(false)} />}
       {page !== 'pipelines' && <DownloadDock downloads={downloads} />}

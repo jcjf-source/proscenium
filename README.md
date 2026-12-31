@@ -26,7 +26,7 @@ Choose **Customise** to add, remove, resize or drag tiles, including ones for wh
 
 The overall pass rate adds up the newest build of each pipeline from the last 14 days. A pipeline whose test results aren't known is left out, and the tile says so.
 
-Press **Ctrl K** to search for a page, pipeline, run or test. Choose **Light**, **Dark** or **Plum** at the bottom of the menu.
+Press **Ctrl K** to search for a page, pipeline, run or test. To change the colours, choose one of the dots at the bottom of the menu.
 
 The state of a pipeline comes from its newest finished build. Test counts, errors and flaky tests need that build's results to be imported.
 
@@ -171,6 +171,18 @@ A dashboard on the **Cron jobs** page can mix three things:
 Choose an environment and services at the top of a dashboard to show only jobs with those `env` and `service` tags. Each dashboard remembers its own. The lists come from the last day of your logs and traces, and from cron job metrics, using whichever of those your application key can read. You can type one that isn't listed. Kubernetes jobs only have these tags if they're labelled with `tags.datadoghq.com/env` and `tags.datadoghq.com/service`, or the Datadog agent adds them. Monitors need the tags on the monitor itself.
 
 Kubernetes results are worked out from how long ago each job last started and last succeeded. For jobs that run more often than Datadog's data points, single failures can be missed. Nothing in Datadog is changed.
+
+### Finding failing services
+
+The **Services** page looks through Datadog for services that are going wrong: errors in their logs, failed operations in their traces, and monitors that are alerting. It compares the last hour, day or week with the same length of time before, and puts anything new, rising or alerting first. Open a service to see what its errors say and where they happened.
+
+Choose an environment and services at the top, or leave them open to look at everything. It starts with the usual ones from Settings and remembers what you choose. If Datadog hasn't heard from a service you chose in the last day, the page says so, as silence doesn't mean it's fine.
+
+- From a run, choose **Service failures at the time** to see what else was failing while its tests ran. Monitors aren't included there, as they only show how things are now, and it can't tell whether a quiet service was sending anything.
+- For the dashboard, choose **Customise** and add **Service failures**.
+- The application key needs `logs_read_data`, `apm_read` and `monitors_read`. If one is missing, the page says what it couldn't check.
+- Traces are only counted if Datadog kept them, so their numbers can be lower than the real ones.
+- Error messages are shown, with logins hidden where they're recognised, but never saved.
 
 ## Your data
 

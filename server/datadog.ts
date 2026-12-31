@@ -135,9 +135,9 @@ export class Datadog {
 
   get ready() { return !!(this.dd.site && this.dd.apiKey && this.dd.appKey); }
   /** The web app is at app.<site> for two-part sites, and at the site itself for regions like us5.datadoghq.com. */
-  private get web() { return `https://${this.dd.site!.split('.').length === 2 ? 'app.' : ''}${this.dd.site}`; }
+  get web() { return `https://${this.dd.site!.split('.').length === 2 ? 'app.' : ''}${this.dd.site}`; }
 
-  private async call<T>(path: string, needs: string, body?: unknown): Promise<T> {
+  async call<T>(path: string, needs: string, body?: unknown): Promise<T> {
     let res: Response;
     try {
       res = await this.get(`https://api.${this.dd.site}${path}`, {
@@ -290,7 +290,7 @@ export class Datadog {
 }
 
 /** Anything that could end a quoted value, or a filter, isn't a tag. */
-const isTag = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '' && v.length <= 200 && !/["\\{}()*,\p{Cc}]/u.test(v);
+export const isTag = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '' && v.length <= 200 && !/["\\{}()*,\p{Cc}]/u.test(v);
 export function readTags(input: unknown): TagChoice {
   const { env, services } = (input ?? {}) as Record<string, unknown>;
   return { env: isTag(env) ? env.trim() : null, services: Array.isArray(services) ? [...new Set(services.filter(isTag).map(s => s.trim()))].slice(0, 50) : [] };

@@ -21,6 +21,7 @@ const tested = (c: Cause) => [c.failed && `${c.failed} failed`, c.flaky && `${c.
 
 export function RunPage({ id, pattern }: { id: string; pattern?: string }) {
   const { data, error, reload } = useApi<RunDetail>(`/api/runs/${id}`);
+  const { data: datadog } = useApi<{ ready: boolean }>('/api/hunt');
   const [picked, setPicked] = useState<string | null | undefined>(pattern);
   const [query, setQuery] = useState('');
   const [only, setOnly] = useState<Outcome | 'all'>('all');
@@ -54,7 +55,7 @@ export function RunPage({ id, pattern }: { id: string; pattern?: string }) {
   return (
     <main className="page run">
       <header className="run-head">
-        <p><strong>{run.name}</strong>{run.branch && <code>{run.branch}</code>}<span>{when(run.startedAt)}</span>{run.sourceUrl && <a href={run.sourceUrl} target="_blank" rel="noreferrer">Open in Azure DevOps</a>}</p>
+        <p><strong>{run.name}</strong>{run.branch && <code>{run.branch}</code>}<span>{when(run.startedAt)}</span>{run.sourceUrl && <a href={run.sourceUrl} target="_blank" rel="noreferrer">Open in Azure DevOps</a>}{datadog?.ready && !run.isSample && <a href={`#/services/run/${run.id}`}>Service failures at the time</a>}</p>
         <h1>{title}</h1>
         <CountsBar counts={run.counts} />
         <div><Legend counts={run.counts} /><span>{testCount(run.counts)} in {duration(run.durationMs)}{fresh > 0 && `. ${plural(fresh, 'pattern')} new in this run`}</span></div>

@@ -7,7 +7,7 @@ import { getRun } from './queries.ts';
 import type { AreaTotal, FailingView, FlakyView, FoundTest, Tile, TileType } from '../shared/types.ts';
 
 type Row = Record<string, any>;
-const TYPES: TileType[] = ['overall', 'health', 'rates', 'pipelines', 'failing', 'trend', 'flaky', 'runs', 'cron', 'areas', 'coming'];
+const TYPES: TileType[] = ['overall', 'health', 'rates', 'pipelines', 'failing', 'trend', 'flaky', 'runs', 'cron', 'services', 'areas', 'coming'];
 const WIDTHS = [2, 3, 4, 6] as const, DAYS = [7, 14, 30, 90] as const, ORDERS = ['lowest', 'newest', 'name'] as const, BUILDS = [10, 20, 30] as const;
 const MOST_TILES = 30, STREAK = 30;
 

@@ -125,7 +125,7 @@ export interface PipelineStatus extends PipelineSource {
 }
 export interface PipelineOverview { checking: boolean; checkedAt: number | null; newCount: number; passMark: number; pipelines: PipelineStatus[] }
 
-export type TileType = 'overall' | 'health' | 'rates' | 'pipelines' | 'failing' | 'trend' | 'flaky' | 'runs' | 'cron' | 'areas' | 'coming';
+export type TileType = 'overall' | 'health' | 'rates' | 'pipelines' | 'failing' | 'trend' | 'flaky' | 'runs' | 'cron' | 'services' | 'areas' | 'coming';
 export interface Tile {
   id: string; type: TileType;
   /** Columns out of 6. */
@@ -193,6 +193,35 @@ export type CronSource =
 export interface TagChoice { env: string | null; services: string[] }
 export interface CronDashboard extends TagChoice { id: string; name: string; sources: CronSource[] }
 export interface DatadogTags { envs: string[]; services: { name: string; /** Where it's been seen. Empty when that isn't known. */ envs: string[] }[]; problems: string[] }
+/** What Datadog recorded going wrong in a service, beside the same length of time just before. Null when that couldn't be checked. */
+export interface ServiceTrouble {
+  name: string;
+  logs: number | null; logsBefore: number | null;
+  /** Failed operations in the traces Datadog kept. */
+  traces: number | null; tracesBefore: number | null;
+  /** Errors in each part of the time, oldest first. */
+  cells: number[];
+  change: 'new' | 'up' | 'same' | 'down' | null;
+  monitors: { id: number; name: string; alert: boolean; url: string }[];
+}
+export interface Hunt {
+  from: number; to: number; problems: string[];
+  /** Worst first. */
+  services: ServiceTrouble[];
+  /** Chosen services with nothing against them. */
+  quiet: string[];
+  /** Chosen services Datadog hasn't heard from lately, so silence says nothing. */
+  unseen: string[];
+}
+export interface TroubleDetail {
+  problems: string[];
+  messages: { text: string; count: number; last: number; from: 'logs' | 'traces' }[];
+  /** How many of the newest errors were read to find the messages. */
+  read: { logs: number; traces: number };
+  operations: { name: string; count: number }[];
+  logsUrl: string; tracesUrl: string;
+}
+export type HuntRange = '1h' | '24h' | '7d';
 export type CronStatus = 'ok' | 'failed' | 'late' | 'running' | 'suspended' | 'unknown';
 export type CronCell = 'ok' | 'failed' | 'mixed' | 'unknown' | 'none';
 export interface CronJob {

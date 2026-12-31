@@ -9,6 +9,7 @@ import { HistoryChart } from './History.tsx';
 import { PipelineRows } from './PipelineRows.tsx';
 import { standing } from './pipelines.ts';
 import { Overall, Rates, type Series } from './rates.tsx';
+import { ServicesTile } from './ServicesPage.tsx';
 import { tagText } from './TagPicker.tsx';
 import { today } from './RuleBits.tsx';
 
@@ -22,6 +23,7 @@ export const kinds: Record<TileType, { name: string; about: string; width: Tile[
   flaky: { name: 'Flaky tests', about: 'Tests that keep needing a retry to pass', width: 3 },
   runs: { name: 'Latest runs', about: 'The newest results you’ve imported', width: 3 },
   cron: { name: 'Cron jobs', about: 'When each scheduled job ran, failed or was missed, from Datadog', width: 6 },
+  services: { name: 'Service failures', about: 'Services with new or rising errors, or alerting monitors, from Datadog', width: 3 },
   areas: { name: 'Platform areas affected', about: 'ISAs, pensions, client money and others with failing tests', width: 3 },
   coming: { name: 'Rule changes coming up', about: 'Dates from the UK rulebook that tests may need to be ready for', width: 3 },
 };
@@ -149,6 +151,7 @@ export function TileBody(props: Shared) {
     case 'flaky': return <Flaky {...props} />;
     case 'runs': return <Runs {...props} />;
     case 'cron': return isPlain(tile) ? <Strips tile={tile} title={props.title} editing={props.editing} /> : <Cron {...props} />;
+    case 'services': return <ServicesTile tile={tile} />;
     case 'areas': return <Areas {...props} />;
     case 'coming': return <Coming />;
   }

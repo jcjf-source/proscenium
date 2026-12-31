@@ -11,6 +11,7 @@ import { Connections, type Deps } from './connections.ts';
 import { checkLogin, describeLogin } from './apis.ts';
 import { ApiDocError } from './apidocs.ts';
 import { readTags } from './datadog.ts';
+import type { HuntTime } from './hunt.ts';
 import { areas, failing, findTests, flaky, loadTiles, resetTiles, saveTiles } from './dashboard.ts';
 import { Docs } from './docs.ts';
 import { runDoctor } from './doctor.ts';
@@ -249,6 +250,23 @@ export function createApp(store: Store, config: Config, deps: Deps & { updater?:
     const range: CronRange = c.req.query('range') === '7d' ? '7d' : '24h';
     return c.json(await connections.datadog.view(c.req.query('env') === undefined ? dashboard : { ...dashboard, ...readTags({ env: c.req.query('env'), services: c.req.queries('service') }) }, range, c.req.query('fresh') === '1'));
   });
+
+  app.get('/api/hunt', c => c.json({ ready: connections.datadog.ready, choice: connections.hunted() }));
+  app.put('/api/hunt', async c => c.json({ ready: connections.datadog.ready, choice: connections.saveHunted(await c.req.json()) }));
+  /** The time to look at: around a run, or up to now. */
+  const huntTime = (c: Context): HuntTime | null => {
+    const run = c.req.query('run');
+    if (!run) return { range: (['1h', '7d'] as const).find(r => r === c.req.query('range')) ?? '24h' };
+    const row = store.db.prepare('SELECT started_at, duration_ms FROM runs WHERE id = ?').get(run) as { started_at: number; duration_ms: number } | undefined;
+    return row ? { from: row.started_at - 120_000, to: row.started_at + row.duration_ms + 120_000 } : null;
+  };
+  const hunt = async (c: Context, look: (time: HuntTime) => Promise<object>) => {
+    if (!connections.datadog.ready) return c.json({ error: 'Datadog isn’t set up. Add your site and keys in Settings.' }, 422);
+    const time = huntTime(c);
+    return time ? c.json(await look(time)) : c.json({ error: 'This run doesn’t exist any more.' }, 404);
+  };
+  app.get('/api/hunt/look', c => hunt(c, time => connections.hunter.look(connections.hunted(), time, c.req.query('fresh') === '1')));
+  app.get('/api/hunt/service', c => hunt(c, time => connections.hunter.detail(c.req.query('name') ?? '', connections.hunted().env, time)));
 
   app.post('/api/imports', async c => {
     const id = randomUUID();

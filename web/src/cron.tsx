@@ -3,6 +3,7 @@ import type { CronDashboard, CronJob, CronView, Tile } from '../../shared/types.
 import { strip, type Cell } from '../../shared/rates.ts';
 import { plural, useApi, when } from './api.ts';
 import { cronWords, StatusDot } from './CronPage.tsx';
+import { Big } from './rates.tsx';
 
 const cellWords: Record<Cell, string> = { ok: 'worked', failed: 'failed', mixed: 'some runs failed', unknown: 'ran, result unclear', none: 'no runs', missed: 'didn’t run' };
 const rank = { failed: 0, late: 1, unknown: 2, running: 3, suspended: 4, ok: 5 };
@@ -35,8 +36,8 @@ export function Health({ tile, title }: { tile: Tile; title: string }) {
   return <div className="hero health">
     <h2>{title}</h2>
     {needs || error || !data || !jobs.length ? <p className="hero-say">{needs ? <Needs what={needs} /> : error ?? (data ? 'No jobs found.' : 'Asking Datadog…')}</p> : <>
-      <span className="big">{jobs.length - wrong.length}<small> of {jobs.length}</small></span>
-      {jobs.length <= 10 && <div className="pips" aria-hidden="true">{[...jobs.filter(j => !odd(j)), ...wrong].map(j => (odd(j) ? <Bad key={j.key} job={j} size={28} /> : <i key={j.key} />))}</div>}
+      <Big unit={` of ${jobs.length}`}>{jobs.length - wrong.length}</Big>
+      {jobs.length <= 30 && <div className={`pips ${jobs.length > 10 ? 'many' : ''}`} aria-hidden="true">{[...jobs.filter(j => !odd(j)), ...wrong].map(j => (odd(j) ? <Bad key={j.key} job={j} size={jobs.length > 10 ? 18 : 28} /> : <i key={j.key} />))}</div>}
       <ul className="hero-list">{wrong.slice(0, 2).map(j => <li key={j.key}><a href={jobLink(board!.id, j.key)}><Bad job={j} size={22} /><span><strong>{j.name}</strong>{j.reason || cronWords[j.status]}</span></a></li>)}</ul>
       {(wrong.length > 2 || !wrong.length || off > 0 || data.problems.length > 0) && <p>{wrong.length > 2 && <a href={`#/cron/${board!.id}`}>And {wrong.length - 2} more</a>}{!wrong.length && 'Everything ran as it should.'}{off > 0 && ` ${plural(off, 'job')} suspended.`}{data.problems.length > 0 && ' Some jobs couldn’t be checked.'}</p>}
     </>}

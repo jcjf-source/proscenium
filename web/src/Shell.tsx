@@ -6,7 +6,7 @@ import { currentTheme, setTheme, themes, type Theme } from './theme.ts';
 
 const icons = {
   dashboard: 'M3 3h6v8H3zM11 3h6v5h-6zM11 10h6v7h-6zM3 13h6v4H3z', pipelines: 'M3 5h14M3 10h9M3 15h5', runs: 'M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM8.300 7.300l4.200 2.700-4.200 2.700z', suite: 'M4 10.500l3.500 3.500L16 5.500',
-  cron: 'M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM10 6v4.300l2.800 1.700', docs: 'M5 2.500h7l3 3v12H5zM8 9h4M8 12.500h4', rules: 'M10 5c-2-1.500-4-1.500-7-1.500v12c3 0 5 0 7 1.500 2-1.500 4-1.500 7-1.500v-12c-3 0-5 0-7 1.500zM10 5v12',
+  cron: 'M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM10 6v4.300l2.800 1.700', services: 'M3 4h14v5H3zM3 11h14v5H3zM6 6.500h.01M6 13.500h.01', docs: 'M5 2.500h7l3 3v12H5zM8 9h4M8 12.500h4', rules: 'M10 5c-2-1.500-4-1.500-7-1.500v12c3 0 5 0 7 1.500 2-1.500 4-1.500 7-1.500v-12c-3 0-5 0-7 1.500zM10 5v12',
   environments: 'M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM3 10h14M10 3c4 4.500 4 9.500 0 14M10 3c-4 4.500-4 9.500 0 14', connections: 'M8 6l1-1a4 4 0 0 1 6 6l-1.500 1.500M12 14l-1 1a4 4 0 0 1-6-6l1.500-1.500M8 12l4-4',
   settings: 'M3 6h8M15 6h2M3 14h2M9 14h8M13 4v4M7 12v4', search: 'M9 3.500a5.500 5.500 0 1 0 0 11 5.500 5.500 0 0 0 0-11zM13.200 13.200L17 17', more: 'M4 10h.01M10 10h.01M16 10h.01',
 } as const;
@@ -16,7 +16,7 @@ const Glyph = ({ name }: { name: Icon }) => <svg className={`glyph glyph-${name}
 interface Item { page: string; name: string; icon: Icon }
 const dashboard: Item = { page: '', name: 'Dashboard', icon: 'dashboard' }, pipelines: Item = { page: 'pipelines', name: 'Pipelines', icon: 'pipelines' }, runs: Item = { page: 'runs', name: 'Runs', icon: 'runs' }, cron: Item = { page: 'cron', name: 'Cron jobs', icon: 'cron' };
 const groups: [string | null, Item[]][] = [
-  [null, [dashboard]], ['Results', [pipelines, runs, { page: 'suite', name: 'Tests', icon: 'suite' }]], ['Health', [cron]],
+  [null, [dashboard]], ['Results', [pipelines, runs, { page: 'suite', name: 'Tests', icon: 'suite' }]], ['Health', [cron, { page: 'services', name: 'Services', icon: 'services' }]],
   ['Reference', [{ page: 'docs', name: 'API docs', icon: 'docs' }, { page: 'rules', name: 'UK rules', icon: 'rules' }, { page: 'environments', name: 'Environments', icon: 'environments' }]],
 ];
 const foot: Item[] = [{ page: 'connections', name: 'Connections', icon: 'connections' }, { page: 'settings', name: 'Settings', icon: 'settings' }];
@@ -29,7 +29,7 @@ export function ThemePicker() {
   const [theme, set] = useState<Theme>(currentTheme);
   // The menu is there twice, once for phones.
   useEffect(() => { const seen = new MutationObserver(() => set(currentTheme())); seen.observe(document.documentElement, { attributeFilter: ['data-theme'] }); return () => seen.disconnect(); }, []);
-  return <div className="theme-picker" role="group" aria-label="Colours">{(Object.keys(themes) as Theme[]).map(t => <button key={t} aria-pressed={theme === t} onClick={() => setTheme(t)}><i className={t} />{themes[t]}</button>)}</div>;
+  return <div className="theme-picker" role="group" aria-label="Colours">{(Object.keys(themes) as Theme[]).map(t => <button key={t} title={themes[t][0]} aria-label={themes[t][0]} aria-pressed={theme === t} onClick={() => setTheme(t)}><i style={{ background: `linear-gradient(135deg, ${themes[t][1]} 50%, ${themes[t][2]} 50%)` }} /></button>)}</div>;
 }
 
 function Links({ page, fresh, items }: { page: string; fresh: number; items: Item[] }) {
