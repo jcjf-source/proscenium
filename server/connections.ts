@@ -5,6 +5,7 @@ import { AdoClient, AdoError, aFewAtATime, type Az, type Fetcher, type RecentBui
 import { ImportError, NoReportError } from './archive.ts';
 import { Datadog, readDashboard } from './datadog.ts';
 import type { Config } from './env.ts';
+import type { BuildRun } from './environments.ts';
 import type { Store } from './ingest.ts';
 import { LinkError, parseAdoLink, parseRepo, type AdoLink } from './links.ts';
 import { TestRepo } from './repo.ts';
@@ -35,7 +36,7 @@ export class Connections {
   readonly datadog: Datadog;
   readonly repo: { ok: TestRepo } | { problem: string } | null;
   private readonly config: Config;
-  private readonly store: Store;
+  readonly store: Store;
   private found = new Map<string, RecentBuild[]>();
   private problems = new Map<string, string>();
   private checkedAt: number | null = null;
@@ -316,6 +317,21 @@ export class Connections {
     } finally { await rm(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => { /* cleared at the next start */ }); }
     // Only say so once the space is free again.
     Object.assign(job, result);
+  }
+
+  private ran = new Map<string, Promise<BuildRun | null>>();
+  /** How the build behind a run ran its tests. Null when that can't be found out, which isn't an error: there are other ways to tell. */
+  howItRan(sourceUrl: string | null): Promise<BuildRun | null> {
+    if (!sourceUrl) return Promise.resolve(null);
+    const kept = this.ran.get(sourceUrl);
+    if (kept) return kept;
+    let link: AdoLink;
+    try { link = this.readable(sourceUrl); } catch { return Promise.resolve(null); }
+    if (link.target.kind !== 'build') return Promise.resolve(null);
+    const asked = this.ado.howItRan(link, link.target.id).catch(() => { setTimeout(() => this.ran.delete(sourceUrl), 60_000).unref(); return null; });
+    this.ran.set(sourceUrl, asked);
+    if (this.ran.size > 50) this.ran.delete(this.ran.keys().next().value!);
+    return asked;
   }
 
   /** The user's name for a link to a single pipeline. Wider links hold several, so their builds keep their own names. */

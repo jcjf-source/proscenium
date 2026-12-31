@@ -38,6 +38,7 @@ export function createApp(store: Store, config: Config, deps: Deps & { updater?:
   const rules = new Rules(config.rulesFile);
   const docs = new Docs(store);
   const reruns = deps.reruns ?? new Reruns(store, config.rerun);
+  reruns.builds = url => connections.howItRan(url);
   const app = new Hono();
   const staging = join(config.dataDir, 'staging');
   const uploads = new Map<string, StagedFile[]>();
@@ -97,6 +98,7 @@ export function createApp(store: Store, config: Config, deps: Deps & { updater?:
     const view = await reruns.view(Number(c.req.param('id')));
     return view ? c.json(view) : c.json({ error: 'This test doesn’t exist any more.' }, 404);
   });
+  app.put('/api/reruns/environments', async c => { const { names, seen } = await c.req.json<{ names?: unknown; seen?: unknown }>(); reruns.allow(names, seen); return c.json({ ok: true }); });
   app.post('/api/tests/:id/rerun', async c => {
     const { environment, headed } = await c.req.json<{ environment?: unknown; headed?: unknown }>();
     await reruns.start(Number(c.req.param('id')), String(environment ?? ''), headed === true);

@@ -57,21 +57,32 @@ To add your own rules, choose **Make a starter file** on that page. It creates `
 
 ## Rerunning a failed test
 
-A failing test's page has **Rerun this test**, which runs just that test on your PC with your own copy of the tests. Set it up in `.env`:
+A failing test's page has **Rerun this test**, which runs just that test on your PC with your own copy of the tests. Set `RERUN_FOLDER` in `.env` to that copy, with its packages and browsers installed. Leave it out if `TEST_REPO` is already a folder.
+
+Proscenium then works out how the test was run:
+
+1. From the build it came from: the pipeline, its parameters, and the command in its logs.
+2. Failing that, from the pipeline YAML in your folder. It follows templates, loops, matrices and npm scripts.
+3. Failing that, from your Playwright config and the names of files such as `.env.test`.
+
+It takes the environment, the type of user and any other variables from there, and matches the environment's name against the address the test failed on. Your config still loads its own `.env` files and logins. The page shows what it will use before you run anything.
+
+**Reruns aren't allowed anywhere until you tick an environment on that page.** The test runs for real, so leave out production, and any environment whose data matters.
+
+If a variable can't be worked out, such as a secret, the page names it. Add it to `.env` as `RERUN_SET_NAME=value`. If environments can't be found at all, or you'd rather set them yourself, list them:
 
 ```
-RERUN_FOLDER=C:\repos\my-tests
 RERUN_1_NAME=Test
 RERUN_1_URL=https://test.example.com
 RERUN_1_SET_BASE_URL=https://test.example.com
 ```
 
-- `RERUN_FOLDER` needs its packages and browsers installed. Leave it out if `TEST_REPO` is already a folder.
 - `RERUN_1_URL` lets Proscenium recognise where a test failed and choose that environment for you. The address comes from the trace, or from the error if there's no trace.
 - Anything after `RERUN_1_SET_` is passed to your tests as a variable. Use the ones your Playwright config reads.
-- Tests can only be rerun against environments listed here, so leave out production. Afterwards, Proscenium checks the address the test really used and warns you if it was a different one.
+- Environments listed in `.env` don't need ticking.
+- After a rerun, Proscenium checks the address the test really used and warns you if it looks like a different environment.
 - The test runs for real, so anything it creates or changes stays. Sign-in steps it depends on run first.
-- Values whose names contain words such as `PASSWORD`, `TOKEN` or `KEY` are hidden in the saved results, but a trace can still show what was typed.
+- Values whose names contain words such as `PASSWORD`, `TOKEN` or `KEY`, here or in the environment's own `.env` file, are hidden in the saved results, but a trace can still show what was typed.
 - Reruns have their own trace and evidence. They don't count towards your run history, and the last 5 are kept.
 
 ## API docs

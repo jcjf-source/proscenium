@@ -38,6 +38,23 @@ function Setup({ view }: { view: View }) {
   </details>;
 }
 
+const sources = { build: 'the build this ran in', pipeline: 'the pipeline’s YAML', config: 'your tests’ own files' };
+
+/** Chooses which of the environments found in the pipeline reruns may use. Nothing is allowed until someone says so. */
+function Allowed({ found, onChange }: { found: NonNullable<View['found']>; onChange: (names: string[]) => Promise<void> }) {
+  const on = found.environments.filter(e => e.allowed).map(e => e.name);
+  // Starts open when there's something to do, and doesn't close by itself after the first tick.
+  const [open, setOpen] = useState(!on.length);
+  const flip = (e: { name: string; allowed: boolean; live: boolean }) => {
+    if (!e.allowed && e.live && !confirm(`“${e.name}” looks like a live system. Reruns do everything the test does, for real. Allow them there?`)) return;
+    void onChange(e.allowed ? on.filter(n => n !== e.name) : [...on, e.name]);
+  };
+  return <details className="rerun-allowed" open={open} onToggle={e => setOpen(e.currentTarget.open)}><summary>Where reruns are allowed</summary>
+    <p className="faint">Found in {sources[found.source]}. Reruns do everything the test does, so only tick places where that’s safe.</p>
+    <ul className="ticks">{found.environments.map(e => <li key={e.name}><label><input type="checkbox" checked={e.allowed} onChange={() => flip(e)} />{e.name}{e.name === found.failedIn && <small>where this test failed</small>}{e.live && <small>looks live</small>}</label></li>)}</ul>
+  </details>;
+}
+
 /** Runs one failing test again on this computer, against a chosen environment. */
 export function Rerun({ testId }: { testId: number }) {
   const { data, error, reload } = useApi<RerunView>(`/api/tests/${testId}/rerun`);
@@ -60,7 +77,15 @@ export function Rerun({ testId }: { testId: number }) {
     try { await api(`/api/tests/${testId}/rerun`, { method, body: body && JSON.stringify(body) }); setNow(Date.now()); } catch (e) { setProblem((e as Error).message); }
     reload();
   };
-  const { environments, failedAt, chosen, code } = data;
+  const { environments, failedAt, chosen, code, found } = data;
+  const allow = async (names: string[]) => {
+    setProblem(null);
+    // Ones found before, but not for this test, are kept.
+    try { await api('/api/reruns/environments', { method: 'PUT', body: JSON.stringify({ names, seen: found!.environments.map(e => e.name) }) }); } catch (e) { setProblem((e as Error).message); }
+    reload();
+  };
+  const blocked = found?.environments.find(e => e.name === found.failedIn && !e.allowed);
+  const label = (e: View['environments'][number]) => `${e.name}${e.variant ? ` (${e.variant})` : ''}`;
   const choice = environments.find(e => e.id === (picked ?? chosen));
   const failedIn = environments.find(e => e.id === chosen);
   const mine = running?.testId === testId;
@@ -72,15 +97,19 @@ export function Rerun({ testId }: { testId: number }) {
         <div className="rerun-bar"><p role="status">Running on {running.environment}… {duration(Math.max(0, now - running.startedAt))}</p><button className="button quiet" onClick={() => void send('DELETE')}>Stop</button></div>
         {running.lines.length > 0 && <pre>{running.lines.join('\n')}</pre>}
       </> : <>
-        <form className="rerun-bar" onSubmit={e => { e.preventDefault(); if (choice) void send('POST', { environment: choice.id, headed }); }}>
-          <label>Environment <select value={choice?.id ?? ''} onChange={e => setPicked(e.target.value)}>{!choice && <option value="" disabled>Choose one</option>}{environments.map(e => <option key={e.id} value={e.id}>{e.name}{e.id === chosen ? ' (where it failed)' : ''}</option>)}</select></label>
+        {environments.length > 0 && <form className="rerun-bar" onSubmit={e => { e.preventDefault(); if (choice) void send('POST', { environment: choice.id, headed }); }}>
+          <label>Environment <select value={choice?.id ?? ''} onChange={e => setPicked(e.target.value)}>{!choice && <option value="" disabled>Choose one</option>}{environments.map(e => <option key={e.id} value={e.id}>{label(e)}{e.id === chosen ? ' (where it failed)' : ''}</option>)}</select></label>
           <label className="tick"><input type="checkbox" checked={headed} onChange={e => setHeaded(e.target.checked)} /> Show the browser</label>
           <button className="button" disabled={!choice || !!running}>Rerun this test</button>
-        </form>
+        </form>}
+        {choice && choice.uses.length > 0 && <p className="faint">Runs with {choice.uses.map((u, i) => <span key={u.name}>{i > 0 && ', '}<code>{u.name}{u.value !== null && `=${u.value}`}</code></span>)}, from {sources[found!.source]}.</p>}
+        {choice && choice.missing.length > 0 && <p className="note">The pipeline also sets {choice.missing.join(', ')}, but Proscenium can’t see the value. If your tests need it, add <code>RERUN_SET_{choice.missing[0]}=</code> to .env.</p>}
         {running && <p className="faint">Another test is being rerun. This one can start when it finishes.</p>}
-        {!failedIn && <p className="note">{failedAt.length ? `This test failed against ${failedAt[0]}, which isn’t one of your environments in .env. Add it there to rerun the test in the same place.` : 'Proscenium can’t tell which environment this test failed in, so choose one.'}</p>}
-        {failedIn && choice && choice !== failedIn && <p className="note">This test failed on {failedIn.name}. You’re about to run it on {choice.name}.</p>}
+        {blocked && <p className="note">This test failed on {blocked.name}, where reruns aren’t allowed yet. Tick it below to run the test there.</p>}
+        {!failedIn && !blocked && environments.length > 0 && <p className="note">{found?.failedIn ? `This test failed on ${found.failedIn}. The pipeline runs it there in more than one way, so choose one.` : failedAt.length && !found ? `This test failed against ${failedAt[0]}, which isn’t one of your environments in .env. Add it there to rerun the test in the same place.` : 'Proscenium can’t tell which environment this test failed in, so choose one.'}</p>}
+        {failedIn && choice && choice !== failedIn && <p className="note">This test failed on {label(failedIn)}. You’re about to run it on {label(choice)}.</p>}
         {code?.failedOn && <p className="note">Your copy of the tests is at a different version ({code.revision}) from the one that failed ({code.failedOn}).</p>}
+        {found && <Allowed found={found} onChange={allow} />}
         <p className="faint">Runs for real, so anything the test creates or changes will stay. Uses your tests in {data.folder}{code && `, ${[code.branch && `branch ${code.branch}`, code.changed && 'with changes you haven’t committed'].filter(Boolean).join(', ')}`}.</p>
       </>}
       {problem && <p className="error" role="alert">{problem}</p>}

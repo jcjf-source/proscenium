@@ -2,6 +2,12 @@
 
 The section for a version becomes its release notes, and is what people see in the app before they update. Keep it to plain bullet points.
 
+## 1.1.2
+
+- Reruns now work out the environment, type of user and config from the pipeline that ran the test, so there's usually nothing to set but the folder
+- Choose which environments reruns may use, from the ones Proscenium finds. None are allowed until you tick them
+- Reruns work when a repo has several Playwright configs, as long as the pipeline names the one it uses
+
 ## 1.1.1
 
 - Start from a dashboard of all your pipelines: which are failing, what's failing in them, and which tests are flaky

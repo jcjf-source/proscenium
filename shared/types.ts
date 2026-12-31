@@ -269,14 +269,26 @@ export interface RerunResult {
   blockedBy: string | null;
   warnings: string[];
 }
+export interface RerunOption {
+  id: string; name: string;
+  /** What tells it apart from other ways to run on the same environment, such as the type of user. */
+  variant: string | null;
+  hosts: string[];
+  /** Variables the pipeline sets for it. A null value is private. */
+  uses: { name: string; value: string | null }[];
+  /** Variables the pipeline sets whose values can't be known here. */
+  missing: string[];
+}
 export type RerunView = { status: 'off' } | {
   status: 'ok'; folder: string | null;
   /** What's missing from .env, if anything. */
   setup: string | null;
   /** Addresses the test used when it failed. */
   failedAt: string[];
-  environments: { id: string; name: string; hosts: string[] }[];
-  /** The environment those addresses belong to. */
+  environments: RerunOption[];
+  /** Environments worked out from the pipeline and the tests' folder, whether or not reruns may use them. */
+  found: { environments: { name: string; allowed: boolean; live: boolean }[]; failedIn: string | null; source: 'build' | 'pipeline' | 'config' } | null;
+  /** The one the test failed in. */
   chosen: string | null;
   /** Variables the Playwright config reads. */
   reads: string[];

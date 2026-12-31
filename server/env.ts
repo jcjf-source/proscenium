@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readSystems } from './apis.ts';
-import { readEnvironments, rerunFolder } from './reruns.ts';
+import { readAlways, readEnvironments, rerunFolder, type RerunConfig } from './reruns.ts';
 import { splitList } from './links.ts';
 
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -39,7 +39,7 @@ export const config = {
     pat: text('ADO_PAT'),
   },
   testRepo: text('TEST_REPO'),
-  rerun: { folder: rerunFolder(text('RERUN_FOLDER'), text('TEST_REPO'), home), environments: readEnvironments(process.env), base: outside },
+  rerun: { folder: rerunFolder(text('RERUN_FOLDER'), text('TEST_REPO'), home), environments: readEnvironments(process.env), always: readAlways(process.env), base: outside } as RerunConfig,
   apis: readSystems(process.env, home),
   datadog: {
     site: text('DD_SITE'),

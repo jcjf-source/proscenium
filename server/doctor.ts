@@ -4,14 +4,14 @@ import { AdoError, networkReason, type Fetcher } from './ado.ts';
 import type { Connections, Deps } from './connections.ts';
 import { hasEnvFile, type Config } from './env.ts';
 import { playwrightVersion } from './ingest.ts';
-import { checkReruns } from './reruns.ts';
+import { allowedEnvironments, checkReruns } from './reruns.ts';
 import type { Rules } from './rules.ts';
 import type { Check } from '../shared/types.ts';
 
 const networkFix = 'Check the address in .env. Behind a proxy, set HTTPS_PROXY and NODE_USE_ENV_PROXY=1 in your shell before starting the app.';
 
 export async function runDoctor(config: Config, connections: Connections, rules: Rules, deps: Deps = {}): Promise<Check[]> {
-  const [app, ado, repo, datadog, reruns] = await Promise.all([checkApp(config), checkAdo(connections), checkRepo(connections), checkDatadog(config, deps.fetch ?? fetch), checkReruns(config.rerun)]);
+  const [app, ado, repo, datadog, reruns] = await Promise.all([checkApp(config), checkAdo(connections), checkRepo(connections), checkDatadog(config, deps.fetch ?? fetch), checkReruns(config.rerun, allowedEnvironments(connections.store.db))]);
   return [...app, ...checkRules(rules), ...ado, ...repo, ...reruns, ...datadog, ...config.apis.map(inspect)];
 }
 

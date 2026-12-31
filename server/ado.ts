@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { rm } from 'node:fs/promises';
 import { byteLimit, ImportError } from './archive.ts';
+import type { BuildRun } from './environments.ts';
 import type { StagedFile } from './ingest.ts';
 import { isCloudAdo, LinkError, type AdoLink } from './links.ts';
 import type { DownloadFile, PipelineArtifact, PipelineBuild } from '../shared/types.ts';
@@ -187,6 +188,36 @@ export class AdoClient {
 
   private async artifacts(link: AdoLink, build: number) {
     return (await this.json<{ value: RawArtifact[] }>(this.api(link, `build/builds/${build}/artifacts`))).value;
+  }
+
+  private async text(url: string): Promise<string> {
+    const res = await this.request(url, 'text/plain', AbortSignal.timeout(20_000), 'manual');
+    if (res.status !== 200 || res.headers.get('content-type')?.includes('html')) throw new AdoError('That log couldn’t be read.');
+    const text = await res.text();
+    // Servers can answer in JSON whatever was asked for.
+    if (/^\s*\{/.test(text)) try { const { value } = JSON.parse(text) as { value?: unknown }; if (Array.isArray(value)) return value.join('\n'); } catch { /* it's just text */ }
+    return text.slice(0, 2_000_000);
+  }
+
+  /** How a build ran its tests: its pipeline, what it was started with, and the start of the logs that might show the command. */
+  async howItRan(link: AdoLink, build: number): Promise<BuildRun> {
+    const b = await this.json<RawBuild & { definition?: { id?: number }; parameters?: string; templateParameters?: Record<string, unknown> }>(this.api(link, `build/builds/${build}`));
+    const [definition, timeline] = await Promise.all([
+      b.definition?.id ? this.json<{ process?: { yamlFilename?: string }; variables?: Record<string, { value?: string; isSecret?: boolean }> }>(this.api(link, `build/definitions/${b.definition.id}`)).catch(() => null) : null,
+      this.json<{ records?: { type?: string; name?: string; log?: { id: number } | null }[] }>(this.api(link, `build/builds/${build}/timeline`)).catch(() => null),
+    ]);
+    const log = (id: number, lines: number) => this.text(this.api(link, `build/builds/${build}/logs/${id}`, { startLine: '1', endLine: String(lines) })).catch(() => '');
+    const rank = (name = '') => (/playwright|e2e/i.test(name) ? 0 : /test/i.test(name) ? 1 : 2);
+    const steps = (timeline?.records ?? []).filter(r => r.type === 'Task' && r.log && !/^(?:initiali[sz]e|checkout|post-job|finali[sz]e|publish|download)/i.test(r.name ?? '')).sort((x, y) => rank(x.name) - rank(y.name)).slice(0, 12);
+    const logs: string[] = new Array(steps.length);
+    // Azure DevOps often keeps the whole pipeline, with its templates filled in, as the first log.
+    const [first] = await Promise.all([log(1, 20_000), aFewAtATime(steps, async (s, i) => { logs[i] = await log(s.log!.id, 200); }, 4)]);
+    const started = (() => { try { const p: unknown = JSON.parse(b.parameters ?? '{}'); return p && typeof p === 'object' ? Object.entries(p).filter((e): e is [string, string] => typeof e[1] === 'string') : []; } catch { return []; } })();
+    return {
+      yamlPath: definition?.process?.yamlFilename ?? null, parameters: b.templateParameters ?? {}, logs,
+      variables: { ...Object.fromEntries(Object.entries(definition?.variables ?? {}).filter(([, v]) => !v.isSecret && typeof v.value === 'string').map(([k, v]) => [k, v.value!])), ...Object.fromEntries(started) },
+      expanded: /^(?:stages|jobs|steps):/m.test(first) && /^\s*- (?:script|bash|pwsh|powershell|task|stage|job):/m.test(first) ? first : null,
+    };
   }
 
   externalId(link: AdoLink, build: number) { return `${link.base}/${link.project}/${build}`.toLowerCase(); }
