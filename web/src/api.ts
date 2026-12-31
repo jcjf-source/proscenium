@@ -53,6 +53,7 @@ export const ago = (ms: number) => {
   const m = Math.round((Date.now() - ms) / 60_000);
   return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 48 * 60 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
 };
-export const size = (n: number) => (n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
+export const size = (n: number) => (n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${Math.round(n / 1024)} KB` : n < 100 * 1024 ** 2 ? `${(n / 1024 ** 2).toFixed(1)} MB` : n < 1024 ** 3 ? `${Math.round(n / 1024 ** 2)} MB` : `${(n / 1024 ** 3).toFixed(1)} GB`);
+export const timeLeft = (s: number) => (s < 8 ? 'A few seconds left' : s < 55 ? `About ${Math.ceil(s / 5) * 5} seconds left` : s < 3300 ? `About ${plural(Math.round(s / 60), 'minute')} left` : `About ${plural(Math.round(s / 3600), 'hour')} left`);
 export const outcomeLabel = { passed: 'Passed', failed: 'Failed', flaky: 'Flaky', skipped: 'Skipped' } as const;
 export const sourceLabel = { blob: 'Blob report', html: 'HTML report', json: 'JSON report' } as const;

@@ -5,7 +5,7 @@ import { samples } from './helpers.ts';
 const manifest = JSON.parse(await readFile(join(samples, 'manifest.json'), 'utf8')) as { name: string; branch: string; files: string[]; startedAt: string }[];
 
 /** Answers like Azure DevOps, serving the sample reports as pipeline artifacts. */
-export function fakeAdo(origin = 'https://dev.azure.com') {
+export function fakeAdo(origin = 'https://dev.azure.com', download?: (file: string, signal?: AbortSignal | null) => Response | undefined | Promise<Response | undefined>) {
   const log: { url: string; authorization: string | null }[] = [];
   const builds = manifest.map((m, i) => ({
     id: 500 + i, buildNumber: `20261231.${i + 1}`, definition: { name: i === 4 ? 'PR checks' : 'Nightly UI tests' }, result: i > 3 || i === 2 ? 'failed' : 'succeeded',
@@ -19,6 +19,8 @@ export function fakeAdo(origin = 'https://dev.azure.com') {
     log.push({ url: url.href, authorization: new Headers(init?.headers).get('authorization') });
     if (!new Headers(init?.headers).get('authorization')) return new Response('<html>Sign in</html>', { status: 203, headers: { 'content-type': 'text/html' } });
     const file = url.pathname.match(/\/_download\/(.+)$/);
+    const special = file && await download?.(file[1], init?.signal);
+    if (special) return special;
     if (file) return file[1] === 'drop' ? new Response(await readFile(join(samples, 'empty.zip')).catch(() => Buffer.from('504b0506' + '00'.repeat(18), 'hex'))) : new Response(await readFile(join(samples, file[1])));
     const path = url.pathname.split('/_apis/')[1] ?? '';
     const one = path.match(/^build\/builds\/(\d+)(\/artifacts)?$/);

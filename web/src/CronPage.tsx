@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
-import type { CronCell, CronDashboard, CronJob, CronRange, CronSource, CronStatus, CronView } from '../../shared/types.ts';
+import { useEffect, useState } from 'react';
+import type { CronCell, CronDashboard, CronJob, CronRange, CronStatus, CronView } from '../../shared/types.ts';
 import { ago, api, plural, useApi, when } from './api.ts';
 import { Problem } from './bits.tsx';
+import { CronEditor } from './CronEditor.tsx';
 
 const words: Record<CronStatus, string> = { ok: 'OK', failed: 'Failing', late: 'Check this', running: 'Running', suspended: 'Suspended', unknown: 'No data' };
 const cellWords: Record<CronCell, string> = { ok: 'Succeeded', failed: 'Failed', mixed: 'Some failed', unknown: 'Ran, result unclear', none: 'No runs' };
@@ -22,46 +23,6 @@ function Strip({ job, from, to }: { job: CronJob; from: number; to: number }) {
   const slot = (to - from) / job.history.length;
   const bad = job.history.filter(c => c === 'failed' || c === 'mixed').length;
   return <div className="strip" role="img" aria-label={bad ? `Failures in ${bad} of ${job.history.length} periods` : 'No failures seen'}>{job.history.map((c, i) => <i key={i} className={c} title={`${when(from + i * slot)}: ${cellWords[c]}`} />)}</div>;
-}
-
-const blank = { kubernetes: { type: 'kubernetes', filter: '' }, monitors: { type: 'monitors', query: '' }, logs: { type: 'logs', name: '', success: '', failure: '', everyMinutes: null } } satisfies Record<CronSource['type'], CronSource>;
-
-function Editor({ dashboard, onClose, onSaved, onDeleted }: { dashboard: CronDashboard | null; onClose: () => void; onSaved: (d: CronDashboard) => void; onDeleted: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [name, setName] = useState(dashboard?.name ?? '');
-  const [sources, setSources] = useState<CronSource[]>(dashboard?.sources ?? [blank.kubernetes]);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => { dialog.current?.showModal(); }, []);
-  const change = (i: number, s: CronSource) => setSources(all => all.map((x, n) => (n === i ? s : x)));
-  const act = async (work: () => Promise<void>) => { setBusy(true); setError(null); try { await work(); } catch (e) { setError((e as Error).message); setBusy(false); } };
-  const save = () => act(async () => onSaved(await api<CronDashboard>(dashboard ? `/api/cron/${dashboard.id}` : '/api/cron', { method: dashboard ? 'PUT' : 'POST', body: JSON.stringify({ name, sources }) })));
-  const remove = () => { if (confirm(`Delete the dashboard "${dashboard!.name}"? Nothing in Datadog changes.`)) void act(async () => { await api(`/api/cron/${dashboard!.id}`, { method: 'DELETE' }); onDeleted(); }); };
-
-  return (
-    <dialog ref={dialog} className="import wide" aria-labelledby="cron-title" onClose={onClose}>
-      <form onSubmit={e => { e.preventDefault(); if (!busy) void save(); }}>
-        <h2 id="cron-title">{dashboard ? 'Edit dashboard' : 'New dashboard'}</h2>
-        <label className="field">Name<input autoFocus value={name} onChange={e => setName(e.target.value)} placeholder="Billing jobs" /></label>
-        {sources.map((s, i) => (
-          <div key={i} className="cron-source">
-            <header><h3>{s.type === 'kubernetes' ? 'Kubernetes cron jobs' : s.type === 'monitors' ? 'Datadog monitors' : 'Job found in logs'}</h3><button type="button" className="link" onClick={() => setSources(all => all.filter((_, n) => n !== i))}>Remove</button></header>
-            {s.type === 'kubernetes' && <label className="field">Tags <span>(leave empty for every cron job)</span><input value={s.filter} onChange={e => change(i, { ...s, filter: e.target.value })} placeholder="env:prod kube_namespace:billing" /></label>}
-            {s.type === 'monitors' && <label className="field">Monitor search<input value={s.query} onChange={e => change(i, { ...s, query: e.target.value })} placeholder="tag:cron status:alert" /></label>}
-            {s.type === 'logs' && <>
-              <div className="pair"><label className="field">Job name<input value={s.name} onChange={e => change(i, { ...s, name: e.target.value })} placeholder="Nightly export" /></label>
-                <label className="field">Runs every <span>(minutes, optional)</span><input type="number" min="1" value={s.everyMinutes ?? ''} onChange={e => change(i, { ...s, everyMinutes: e.target.value ? Number(e.target.value) : null })} placeholder="1440" /></label></div>
-              <label className="field">Log search for a successful run<input value={s.success} onChange={e => change(i, { ...s, success: e.target.value })} placeholder='service:exporter "export finished"' /></label>
-              <label className="field">Log search for a failed run <span>(optional)</span><input value={s.failure} onChange={e => change(i, { ...s, failure: e.target.value })} placeholder="service:exporter status:error" /></label>
-            </>}
-          </div>
-        ))}
-        <div className="adders"><span className="faint">Add</span>{(['kubernetes', 'monitors', 'logs'] as const).map(t => <button key={t} type="button" className="button quiet" onClick={() => setSources(all => [...all, blank[t]])}>{t === 'kubernetes' ? 'Kubernetes cron jobs' : t === 'monitors' ? 'Monitors' : 'A job from logs'}</button>)}</div>
-        {error && <p className="error" role="alert">{error}</p>}
-        <footer>{dashboard && <button type="button" className="link danger" style={{ marginRight: 'auto' }} onClick={remove}>Delete dashboard</button>}<button type="button" className="button quiet" onClick={() => dialog.current?.close()}>Cancel</button><button className="button" disabled={busy}>Save</button></footer>
-      </form>
-    </dialog>
-  );
 }
 
 function Board({ dashboard, onEdit }: { dashboard: CronDashboard; onEdit: () => void }) {
@@ -92,6 +53,7 @@ function Board({ dashboard, onEdit }: { dashboard: CronDashboard; onEdit: () => 
           <td className="strip-cell"><Strip job={j} from={data.from} to={data.to} /></td>
         </tr>)}</tbody>
       </table>}
+      {jobs.some(j => j.history) && <p className="strip-key"><span>Each bar covers {range === '24h' ? '30 minutes' : '3½ hours'}:</span>{(['ok', 'failed', 'mixed', 'unknown', 'none'] as const).map(c => <span key={c}><span className="strip"><i className={c} /></span>{cellWords[c]}</span>)}</p>}
     </>
   );
 }
@@ -99,8 +61,13 @@ function Board({ dashboard, onEdit }: { dashboard: CronDashboard; onEdit: () => 
 export function CronPage({ id }: { id?: string }) {
   const { data, error, reload } = useApi<{ ready: boolean; dashboards: CronDashboard[] }>('/api/cron');
   const [editing, setEditing] = useState<CronDashboard | 'new' | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
   if (error) return <main className="page"><Problem message={error} retry={reload} /></main>;
   if (!data) return <main className="page" aria-busy="true" />;
+  const showAll = async () => {
+    setProblem(null);
+    try { const d = await api<CronDashboard>('/api/cron', { method: 'POST', body: JSON.stringify({ name: 'All cron jobs', sources: [{ type: 'kubernetes', filter: '' }] }) }); reload(); location.hash = `#/cron/${d.id}`; } catch (e) { setProblem((e as Error).message); }
+  };
   const current = data.dashboards.find(d => d.id === id) ?? data.dashboards[0];
   return (
     <main className="page">
@@ -108,10 +75,11 @@ export function CronPage({ id }: { id?: string }) {
       {!data.ready && <p className="note">Datadog isn’t set up yet. Add DD_SITE, DD_API_KEY and DD_APP_KEY to .env, then restart Proscenium.</p>}
       {current ? data.ready && <Board key={`${current.id}${JSON.stringify(current.sources)}`} dashboard={current} onEdit={() => setEditing(current)} /> : <div className="blank">
         <header className="page-head" style={{ margin: 0 }}><h1>Cron jobs</h1><p>See which scheduled jobs are failing, late or have stopped running, using data already in Datadog. Nothing in Datadog is changed.</p></header>
-        <button className="button large" onClick={() => setEditing('new')}>Create a dashboard</button>
+        <div className="actions"><button className="button large" onClick={() => void showAll()}>Show all my cron jobs</button><button className="button quiet large" onClick={() => setEditing('new')}>Choose what to show</button></div>
+        {problem && <p className="error" role="alert">{problem}</p>}
       </div>}
       {current && !data.ready && <button className="button quiet" onClick={() => setEditing(current)}>Edit {current.name}</button>}
-      {editing && <Editor key={editing === 'new' ? 'new' : editing.id} dashboard={editing === 'new' ? null : editing} onClose={() => setEditing(null)}
+      {editing && <CronEditor key={editing === 'new' ? 'new' : editing.id} dashboard={editing === 'new' ? null : editing} onClose={() => setEditing(null)}
         onSaved={d => { setEditing(null); reload(); location.hash = `#/cron/${d.id}`; }} onDeleted={() => { setEditing(null); reload(); location.hash = '#/cron'; }} />}
     </main>
   );

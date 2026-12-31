@@ -80,7 +80,9 @@ export interface Check { id: string; group: string; label: string; status: Check
 export interface ImportResult { runs: { id: string; name: string }[] }
 
 export interface PipelineSource { id: string; url: string; label: string; origin: 'env' | 'app'; error: string | null }
-export interface PipelineArtifact { name: string; size: number | null; wanted: boolean }
+/** Builds with test reports that haven't been imported, and finished since the Pipelines page last listed them. */
+export interface PipelineNews { count: number; latest: number | null; problem: string | null }
+export interface PipelineArtifact { name: string; size: number | null; wanted: boolean; tooBig: boolean }
 export interface PipelineBuild {
   id: number;
   number: string;
@@ -89,14 +91,22 @@ export interface PipelineBuild {
   commit: string | null;
   result: string;
   finishedAt: number | null;
+  /** Finished since this link's builds were last listed. */
+  isNew: boolean;
   url: string;
   artifacts: PipelineArtifact[];
   /** Judged from artifact names, before anything is downloaded. */
   hasReport: boolean;
   runId: string | null;
-  busy: boolean;
 }
-export type ImportEvent = { text: string; fraction: number | null } | { done: { id: string; name: string } } | { error: string };
+export interface DownloadFile { name: string; received: number; total: number | null; /** False while the total is only what Azure DevOps lists. */ exact: boolean; state: 'waiting' | 'active' | 'retrying' | 'done' }
+/** A build being imported. Only 'waiting', 'finding' and 'downloading' can be cancelled. */
+export interface Download {
+  id: string; source: string; build: number; title: string;
+  state: 'waiting' | 'finding' | 'downloading' | 'reading' | 'done' | 'failed';
+  files: DownloadFile[]; bytesPerSecond: number | null; secondsLeft: number | null;
+  error: string | null; runId: string | null;
+}
 
 export interface RepoCommit { sha: string; author: string; date: number; subject: string; url: string | null }
 export type TestSource =
@@ -128,3 +138,13 @@ export interface CronJob {
 }
 export interface CronView { dashboard: CronDashboard; range: CronRange; from: number; to: number; jobs: CronJob[]; problems: string[] }
 export type CronRange = '24h' | '7d';
+
+export interface UpdateStatus {
+  current: string; enabled: boolean;
+  /** False when running from the source code, which can't replace itself. */
+  canInstall: boolean;
+  /** Set only when it's newer than this version. */
+  latest: { version: string; notes: string; page: string; size: number | null } | null;
+  checkedAt: number | null; problem: string | null;
+  state: 'idle' | 'downloading' | 'unpacking' | 'restarting'; received: number; error: string | null;
+}

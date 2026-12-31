@@ -1,10 +1,11 @@
 import type { Check } from '../../shared/types.ts';
 import { useApi } from './api.ts';
 import { Problem } from './bits.tsx';
+import { VersionInfo, type Updates } from './Updates.tsx';
 
 const words = { ok: 'Working', warn: 'Check this', fail: 'Needs fixing', off: 'Not set up' };
 
-export function ConnectionsPage() {
+export function ConnectionsPage({ updates, onUpdate }: { updates: Updates; onUpdate: () => void }) {
   const { data, error, reload } = useApi<Check[]>('/api/doctor');
   const groups = [...new Set(data?.map(c => c.group))];
   return (
@@ -15,6 +16,7 @@ export function ConnectionsPage() {
       {groups.map(g => <section key={g}><h2>{g}</h2><ul>{data!.filter(c => c.group === g).map(c => (
         <li key={c.id} className={c.status}><StatusIcon status={c.status} /><div><strong>{c.label}</strong><p>{c.detail}</p>{c.fix && <p className="fix">{c.fix}</p>}</div><span>{words[c.status]}</span></li>))}</ul></section>)}
       {data && <button className="button quiet" onClick={reload}>Check again</button>}
+      <VersionInfo updates={updates} onOpen={onUpdate} />
     </main>
   );
 }

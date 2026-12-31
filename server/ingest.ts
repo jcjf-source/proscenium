@@ -150,7 +150,7 @@ async function mergeBlobs(blobs: Found[], work: string, warnings: string[]): Pro
   }
   if (!existsSync(result.output)) {
     if (/newer version of Playwright/.test(result.log)) {
-      throw new ImportError(`This blob report was made by a newer Playwright than the ${playwrightVersion} installed here. Run "npm install @playwright/test@latest" in Proscenium, then import it again.`);
+      throw new ImportError(`This blob report was made by a newer Playwright than the ${playwrightVersion} installed here. ${process.env.PROSCENIUM_LAUNCHED ? 'Check for a Proscenium update on the Connections page' : 'Run "npm install @playwright/test@latest" in Proscenium'}, then import it again.`);
     }
     const reason = result.log.split('\n').map(l => l.trim()).filter(l => /error/i.test(l))[0] ?? result.log.trim().split('\n').pop();
     throw new ImportError(`Playwright couldn’t merge these blob reports: ${reason || 'no reason given'}`);
@@ -197,8 +197,12 @@ export class Store {
   }
 
   /** Imports files as a single run. */
+  /** How many imports are being read right now. */
+  importing = 0;
+
   async import(files: StagedFile[], work: string, options: ImportOptions = {}): Promise<{ id: string; name: string }> {
     const open: Archive[] = [];
+    this.importing++;
     const warnings: string[] = [...(options.warnings ?? [])];
     try {
       const all: Found[] = [];
@@ -229,6 +233,7 @@ export class Store {
       this.save(id, name, kind, parts, files, report, kept, warnings, options);
       return { id, name };
     } finally {
+      this.importing--;
       for (const zip of open) zip.close();
     }
   }

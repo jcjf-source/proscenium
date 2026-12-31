@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { splitList } from './links.ts';
 
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-export const envFile = resolve(root, '.env');
+/** Settings and data live here. The launcher sets it, as each release has its own folder. */
+export const home = process.env.PROSCENIUM_HOME ? resolve(process.env.PROSCENIUM_HOME) : root;
+export const envFile = resolve(home, '.env');
 export const hasEnvFile = existsSync(envFile);
 // Real environment variables win over the file, which is what CI expects.
 if (hasEnvFile) process.loadEnvFile(envFile);
@@ -20,8 +22,9 @@ const number = (name: string, fallback: number) => {
 
 export const config = {
   port: number('PORT', 4600),
-  dataDir: resolve(root, text('PROSCENIUM_DATA_DIR') ?? './data'),
+  dataDir: resolve(home, text('PROSCENIUM_DATA_DIR') ?? './data'),
   maxUploadBytes: number('PROSCENIUM_MAX_UPLOAD_MB', 2048) * 1024 * 1024,
+  updates: text('PROSCENIUM_UPDATES')?.toLowerCase() !== 'off',
   ado: {
     links: [
       ...splitList(text('ADO_LINKS')),

@@ -14,7 +14,8 @@ import type { StagedFile, Store } from './ingest.ts';
 import { splitList, LinkError } from './links.ts';
 import { getRun, getTest, getTestOrigin, listRuns } from './queries.ts';
 import { RepoError } from './repo.ts';
-import type { CronRange, ImportEvent, TestSource } from '../shared/types.ts';
+import { Updater, UpdateError } from './updates.ts';
+import type { CronRange, TestSource } from '../shared/types.ts';
 
 const types: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.webmanifest': 'application/manifest+json',
@@ -24,7 +25,8 @@ const traceViewer = join(dirname(createRequire(import.meta.url).resolve('playwri
 const samplesDir = join(root, 'samples');
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 
-export function createApp(store: Store, config: Config, deps: Deps = {}) {
+export function createApp(store: Store, config: Config, deps: Deps & { updater?: Updater } = {}) {
+  const updater = deps.updater ?? new Updater({ current: '0.0.0', home: null, enabled: false });
   const connections = new Connections(config, store, deps);
   const app = new Hono();
   const staging = join(config.dataDir, 'staging');
@@ -77,30 +79,38 @@ export function createApp(store: Store, config: Config, deps: Deps = {}) {
 
   app.get('/api/pipelines', c => c.json(connections.sources()));
   app.post('/api/pipelines', async c => c.json({ ids: connections.addLinks(splitList((await c.req.json<{ links?: string }>()).links)) }));
+  app.get('/api/pipelines/news', async c => c.json(await connections.news()));
+  app.post('/api/pipelines/:id/seen', async c => {
+    const { until } = await c.req.json<{ until?: unknown }>();
+    if (!Number.isSafeInteger(until)) return c.json({ error: 'Not a time.' }, 400);
+    connections.markSeen(c.req.param('id'), until as number);
+    return c.json({ ok: true });
+  });
   app.delete('/api/pipelines/:id', c => { connections.removeLink(c.req.param('id')); return c.json({ ok: true }); });
   app.get('/api/pipelines/:id/builds', async c => c.json(await connections.builds(c.req.param('id'))));
-  // Answers with one JSON event per line, as big artifacts can take minutes.
-  app.post('/api/pipelines/:id/builds/:build/import', c => {
-    const { id, build } = c.req.param();
-    if (!/^\d+$/.test(build)) return c.json({ error: 'Not a build number.' }, 400);
-    let open = true;
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        const send = (e: ImportEvent) => { if (open) try { controller.enqueue(new TextEncoder().encode(`${JSON.stringify(e)}\n`)); } catch { open = false; } };
-        const finish = () => { if (open) try { controller.close(); } catch { /* the page has gone */ } open = false; };
-        // Leaving the page doesn't cancel the import.
-        Promise.resolve().then(() => connections.importBuild(id, Number(build), (text, fraction) => send({ text, fraction }))).then(done => send({ done }), (e: unknown) => {
-          if (!(e instanceof ImportError || e instanceof LinkError)) console.error(e);
-          send({ error: e instanceof ImportError || e instanceof LinkError ? e.message : 'Something went wrong. The terminal running Proscenium has the details.' });
-        }).finally(finish);
-      },
-      cancel() { open = false; },
-    });
-    return c.body(body, 200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' });
+  app.get('/api/downloads', c => c.json(connections.downloads()));
+  app.post('/api/downloads', async c => {
+    const { source, builds } = await c.req.json<{ source?: unknown; builds?: unknown }>();
+    if (typeof source !== 'string' || !Array.isArray(builds) || !builds.every(b => Number.isSafeInteger(b) && b > 0)) return c.json({ error: 'Not a list of builds.' }, 400);
+    connections.enqueue(source, builds);
+    return c.json(connections.downloads());
+  });
+  app.delete('/api/downloads/:id', c => { connections.removeDownload(c.req.param('id')); return c.json(connections.downloads()); });
+
+  app.get('/api/updates', async c => c.json(await updater.check()));
+  app.post('/api/updates/check', async c => c.json(await updater.check(true)));
+  app.post('/api/updates/install', c => {
+    if (connections.busy || store.importing) throw new UpdateError('Something is still being imported. Update once it’s finished.');
+    updater.install();
+    return c.json(updater.status());
   });
 
   app.get('/api/cron', c => c.json({ ready: connections.datadog.ready, dashboards: connections.dashboards() }));
   app.post('/api/cron', async c => c.json(connections.saveDashboard(await c.req.json())));
+  app.post('/api/cron/preview', async c => {
+    if (!connections.datadog.ready) return c.json({ error: 'Datadog isn’t set up yet.' }, 422);
+    return c.json(await connections.preview(await c.req.json()));
+  });
   app.put('/api/cron/:id', async c => c.json(connections.saveDashboard(await c.req.json(), c.req.param('id'))));
   app.delete('/api/cron/:id', c => { connections.removeDashboard(c.req.param('id')); return c.json({ ok: true }); });
   app.get('/api/cron/:id/view', async c => {

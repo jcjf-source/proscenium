@@ -4,10 +4,12 @@ import { createWriteStream } from 'node:fs';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { rm } from 'node:fs/promises';
 import { byteLimit, ImportError } from './archive.ts';
 import type { StagedFile } from './ingest.ts';
 import { isCloudAdo, LinkError, type AdoLink } from './links.ts';
-import type { PipelineArtifact, PipelineBuild } from '../shared/types.ts';
+import type { DownloadFile, PipelineArtifact, PipelineBuild } from '../shared/types.ts';
 
 /** Azure DevOps' own application ID, which every organisation shares. */
 const ADO_RESOURCE = '499b84ac-1321-427f-aa17-267ca6975798';
@@ -29,6 +31,9 @@ export class AdoError extends ImportError {
   readonly fix: string;
   constructor(message: string, fix = '') { super(message); this.fix = fix; }
 }
+
+/** A failure that may well not happen again. */
+class PassingError extends AdoError {}
 
 export function networkReason(e: unknown) {
   const cause = (e as { cause?: { code?: string; message?: string } }).cause;
@@ -71,7 +76,18 @@ export function rankArtifacts<T extends { name: string }>(artifacts: T[]): { lik
   return { likely, rest: [...left] };
 }
 
+/** How long to wait for a download to begin, as Azure DevOps zips it first, and then between pieces. */
+const FIRST_BYTE = 5 * 60_000, SILENCE = 60_000;
+const ATTEMPTS = 3;
+export const readable = (n: number) => (n >= 1024 ** 3 ? `${+(n / 1024 ** 3).toFixed(1)} GB` : `${Math.round(n / 1024 ** 2)} MB`);
+
 const sizeOf = (a: RawArtifact) => { const n = Number(a.resource?.properties?.artifactsize); return Number.isFinite(n) && n > 0 ? n : null; };
+
+/** Runs a few at a time: Azure DevOps slows down clients that send bursts. */
+async function aFewAtATime<T>(items: T[], work: (item: T, i: number) => Promise<void>, atOnce = 6) {
+  let next = 0;
+  await Promise.all(Array.from({ length: atOnce }, async () => { while (next < items.length) { const i = next++; await work(items[i], i); } }));
+}
 
 /* The client -------------------------------------------------------------- */
 
@@ -80,11 +96,19 @@ interface RawBuild {
   definition?: { name?: string }; triggerInfo?: Record<string, string>; _links?: { web?: { href?: string } };
 }
 
+export interface DownloadOptions {
+  work: string; maxBytes: number; signal: AbortSignal;
+  /** Called as each stage begins. The files keep updating as they download. */
+  on: (state: 'downloading' | 'reading', files: DownloadFile[]) => void;
+  moved: (bytes: number) => void;
+}
+
 export class AdoClient {
   private readonly pat: string | null;
   private readonly trusted: Set<string>;
   private readonly get: Fetcher;
   private readonly az: Az;
+  private reports = new Map<string, boolean>();
   private token: { value: Promise<string>; until: number } | null = null;
 
   /** `trusted` hosts are the ones named in .env. Credentials never go anywhere else, bar Microsoft's own. */
@@ -110,19 +134,19 @@ export class AdoClient {
 
   allowed(host: string) { return isCloudAdo(host) || this.trusted.has(host); }
 
-  private async request(url: string, accept: string, timeout: number, redirect: RequestRedirect) {
+  private async request(url: string, accept: string, signal: AbortSignal, redirect: RequestRedirect) {
     const { protocol, hostname, host } = new URL(url);
     if (!this.allowed(hostname) || (protocol !== 'https:' && hostname !== 'localhost' && hostname !== '127.0.0.1')) throw new AdoError(`${host} isn’t an Azure DevOps address this app is set up to use.`, 'For your own server, add its link to ADO_LINKS in .env.');
     const authorization = await this.authorization();
     try {
-      return await this.get(url, { headers: { authorization, accept }, redirect, signal: AbortSignal.timeout(timeout) });
+      return await this.get(url, { headers: { authorization, accept }, redirect, signal });
     } catch (e) {
-      throw new AdoError(`Couldn’t reach ${host}: ${networkReason(e)}.`, 'Check the link. Behind a proxy, set HTTPS_PROXY and NODE_USE_ENV_PROXY=1 in your shell before starting the app.');
+      throw new PassingError(`Couldn’t reach ${host}: ${networkReason(e)}.`, 'Check the link. Behind a proxy, set HTTPS_PROXY and NODE_USE_ENV_PROXY=1 in your shell before starting the app.');
     }
   }
 
   private async json<T>(url: string): Promise<T> {
-    const res = await this.request(url, 'application/json', 30_000, 'manual');
+    const res = await this.request(url, 'application/json', AbortSignal.timeout(30_000), 'manual');
     // A rejected sign-in answers with a login page or a redirect to one, rather than a plain 401.
     if (res.status === 200 && res.headers.get('content-type')?.includes('json')) return await res.json() as T;
     if (res.status === 404) throw new AdoError('Not found, or you don’t have access to it.', 'Check the link, and that your account can open it.');
@@ -163,7 +187,7 @@ export class AdoClient {
 
   externalId(link: AdoLink, build: number) { return `${link.base}/${link.project}/${build}`.toLowerCase(); }
 
-  private toBuild(link: AdoLink, b: RawBuild): Omit<PipelineBuild, 'artifacts' | 'hasReport' | 'runId' | 'busy'> {
+  private toBuild(link: AdoLink, b: RawBuild): Omit<PipelineBuild, 'artifacts' | 'hasReport' | 'runId' | 'isNew'> {
     const pr = b.triggerInfo?.['pr.number'] ?? b.sourceBranch?.match(/^refs\/pull\/(\d+)\//)?.[1] ?? null;
     return {
       id: b.id, number: b.buildNumber, pipeline: b.definition?.name ?? 'Pipeline', result: b.result ?? 'unknown', commit: b.sourceVersion ?? null,
@@ -174,60 +198,110 @@ export class AdoClient {
   }
 
   /** Recent finished builds, and whether each looks like it holds a test report. */
-  async builds(link: AdoLink): Promise<Omit<PipelineBuild, 'runId' | 'busy'>[]> {
+  async builds(link: AdoLink, maxBytes: number): Promise<Omit<PipelineBuild, 'runId' | 'isNew'>[]> {
     const raw = await this.rawBuilds(link);
-    const out: Omit<PipelineBuild, 'runId' | 'busy'>[] = new Array(raw.length);
-    let next = 0;
-    // A few at a time: Azure DevOps slows down clients that send bursts.
-    await Promise.all(Array.from({ length: 6 }, async () => {
-      while (next < raw.length) {
-        const i = next++;
-        const list = await this.artifacts(link, raw[i].id).catch((e: unknown) => { if (raw.length === 1) throw e; return [] as RawArtifact[]; });
-        const { likely } = rankArtifacts(list);
-        const wanted = new Set(likely[0]?.map(a => a.name));
-        out[i] = { ...this.toBuild(link, raw[i]), hasReport: likely.length > 0, artifacts: list.map((a): PipelineArtifact => ({ name: a.name, size: sizeOf(a), wanted: wanted.has(a.name) })) };
-      }
-    }));
+    const out: Omit<PipelineBuild, 'runId' | 'isNew'>[] = new Array(raw.length);
+    await aFewAtATime(raw, async (b, i) => {
+      const list = await this.artifacts(link, b.id).catch((e: unknown) => { if (raw.length === 1) throw e; return [] as RawArtifact[]; });
+      const { likely } = rankArtifacts(list);
+      const wanted = new Set(likely[0]?.map(a => a.name));
+      out[i] = { ...this.toBuild(link, b), hasReport: likely.length > 0, artifacts: list.map((a): PipelineArtifact => ({ name: a.name, size: sizeOf(a), wanted: wanted.has(a.name), tooBig: (sizeOf(a) ?? 0) > maxBytes })) };
+    });
     return out;
+  }
+
+  /** Builds with a likely report that finished after `since`. Each build is only looked into once, so this is cheap to repeat. */
+  async finishedSince(link: AdoLink, since: number): Promise<{ external: string; finishedAt: number }[]> {
+    const found: { external: string; finishedAt: number }[] = [];
+    await aFewAtATime(await this.rawBuilds(link), async b => {
+      const finishedAt = b.finishTime ? Date.parse(b.finishTime) : 0;
+      if (!(finishedAt > since)) return;
+      const external = this.externalId(link, b.id);
+      let has = this.reports.get(external);
+      if (has === undefined) {
+        const list = await this.artifacts(link, b.id).catch(() => null);
+        if (!list) return;
+        has = rankArtifacts(list).likely.length > 0;
+        this.reports.set(external, has);
+      }
+      if (has) found.push({ external, finishedAt });
+    });
+    return found;
+  }
+
+  /** Downloads one artifact, starting again if the connection drops. There's no overall time limit, only one on silence. */
+  private async fetchFile(a: RawArtifact, file: DownloadFile, path: string, { maxBytes, signal, moved }: DownloadOptions) {
+    for (let attempt = 1; ; attempt++) {
+      const stalled = new AbortController();
+      let timer = setTimeout(() => stalled.abort(), FIRST_BYTE);
+      const either = AbortSignal.any([signal, stalled.signal]);
+      try {
+        file.received = 0;
+        file.state = 'active';
+        const res = await this.request(a.resource!.downloadUrl!, 'application/zip', either, 'follow');
+        if (res.status === 429 || res.status >= 500) { await res.body?.cancel(); throw new PassingError(`Azure DevOps answered with HTTP ${res.status}.`); }
+        if (!res.ok || !res.body || res.headers.get('content-type')?.includes('text/html')) throw new AdoError(`The artifact ${a.name} couldn’t be downloaded (HTTP ${res.status}).`, 'Check that your account can download artifacts from this pipeline.');
+        const length = Number(res.headers.get('content-length'));
+        if (length && !res.headers.get('content-encoding')) { file.total = length; file.exact = true; }
+        const limit = byteLimit(maxBytes, `The artifact ${a.name} is over the ${readable(maxBytes)} limit. Raise PROSCENIUM_MAX_UPLOAD_MB in .env to import it.`);
+        limit.on('data', (chunk: Buffer) => {
+          file.received += chunk.length;
+          moved(chunk.length);
+          clearTimeout(timer);
+          timer = setTimeout(() => stalled.abort(), SILENCE);
+        });
+        await pipeline(Readable.fromWeb(res.body as import('node:stream/web').ReadableStream), limit, createWriteStream(path), { signal: either });
+        Object.assign(file, { total: file.received, exact: true, state: 'done' });
+        return;
+      } catch (e) {
+        if (signal.aborted) throw signal.reason;
+        if ((e as NodeJS.ErrnoException).code === 'ENOSPC') throw new AdoError('The disk is full, so the download couldn’t be saved.', 'Free up some space, then try again.');
+        if (e instanceof ImportError && !(e instanceof PassingError)) throw e;
+        if (attempt === ATTEMPTS) throw new AdoError(`${a.name} didn’t download after ${ATTEMPTS} tries: ${stalled.signal.aborted ? 'the connection went quiet' : e instanceof PassingError ? e.message.replace(/\.$/, '') : networkReason(e)}.`, 'Check your connection or VPN, then try again.');
+        file.state = 'retrying';
+      } finally { clearTimeout(timer); }
+      await sleep(attempt * 1000, undefined, { signal }).catch(() => { throw signal.reason; });
+    }
   }
 
   /**
    * Downloads the artifacts most likely to hold a report and hands them to `use`.
    * If they turn out not to, moves on to the next most likely group.
    */
-  async download<T>(link: AdoLink, buildId: number, work: string, maxBytes: number, progress: (text: string, fraction: number | null) => void,
+  async download<T>(link: AdoLink, buildId: number, options: DownloadOptions,
     use: (files: StagedFile[], build: ReturnType<AdoClient['toBuild']>, warnings: string[]) => Promise<T>, isEmpty: (e: unknown) => boolean): Promise<T> {
-    progress('Looking for reports', null);
+    const { work, maxBytes, signal, on } = options;
     const [raw, all] = await Promise.all([this.json<RawBuild>(this.api(link, `build/builds/${buildId}`)), this.artifacts(link, buildId)]);
     const build = this.toBuild(link, raw);
     if (!all.length) throw new AdoError('This build has no artifacts. They may have been deleted by the retention policy.');
-    const warnings: string[] = [];
+    const tooBig: string[] = [];
     const usable = all.filter(a => {
-      const size = sizeOf(a);
       if (!a.resource?.downloadUrl || a.resource.type === 'FilePath') return false;
-      if (size && size > maxBytes) { warnings.push(`Skipped the artifact ${a.name}: it’s over the ${Math.round(maxBytes / 1024 ** 2)} MB limit set by PROSCENIUM_MAX_UPLOAD_MB.`); return false; }
+      if ((sizeOf(a) ?? 0) > maxBytes) { tooBig.push(`${a.name} (${readable(sizeOf(a)!)})`); return false; }
       return true;
     });
+    const skipped = tooBig.length ? `Skipped ${tooBig.join(', ')}: over the ${readable(maxBytes)} limit set by PROSCENIUM_MAX_UPLOAD_MB.` : null;
     const { likely, rest } = rankArtifacts(usable);
     // With nothing promising by name, look in the rest rather than giving up.
     for (const group of [...likely, ...(rest.length ? [rest] : [])]) {
-      const files: StagedFile[] = [];
-      for (const [i, a] of group.entries()) {
-        const label = `Downloading ${a.name}${group.length > 1 ? ` (${i + 1} of ${group.length})` : ''}`;
-        progress(label, null);
-        const res = await this.request(a.resource!.downloadUrl!, 'application/zip', 30 * 60_000, 'follow');
-        if (!res.ok || !res.body || res.headers.get('content-type')?.includes('text/html')) throw new AdoError(`The artifact ${a.name} couldn’t be downloaded (HTTP ${res.status}).`, 'Check that your account can download artifacts from this pipeline.');
-        const total = Number(res.headers.get('content-length')) || sizeOf(a);
-        const path = join(work, randomUUID());
-        const limit = byteLimit(maxBytes, `The artifact ${a.name} is over the ${Math.round(maxBytes / 1024 ** 2)} MB limit. Raise PROSCENIUM_MAX_UPLOAD_MB in .env to import it.`);
-        let done = 0, told = 0;
-        limit.on('data', (chunk: Buffer) => { done += chunk.length; if (Date.now() - told > 250) { told = Date.now(); progress(label, total ? Math.min(1, done / total) : null); } });
-        await pipeline(Readable.fromWeb(res.body as import('node:stream/web').ReadableStream), limit, createWriteStream(path));
-        files.push({ path, name: `${a.name}.zip` });
-      }
-      progress('Reading the report', null);
-      try { return await use(files, build, warnings); } catch (e) { if (!isEmpty(e)) throw e; }
+      signal.throwIfAborted();
+      const files = group.map((a): DownloadFile => ({ name: a.name, received: 0, total: sizeOf(a), exact: false, state: 'waiting' }));
+      const staged = group.map((a): StagedFile => ({ path: join(work, randomUUID()), name: `${a.name}.zip` }));
+      on('downloading', files);
+      // If one fails for good, stop the others too, and wait for them to let go of their files.
+      const failed = new AbortController();
+      let reason: unknown = null;
+      await aFewAtATime(group, async (a, i) => {
+        if (failed.signal.aborted) return;
+        try { await this.fetchFile(a, files[i], staged[i].path, { ...options, signal: AbortSignal.any([signal, failed.signal]) }); } catch (e) { reason ??= e; failed.abort(); }
+      }, 3);
+      signal.throwIfAborted();
+      if (reason) throw reason;
+      on('reading', files);
+      try { return await use(staged, build, skipped ? [skipped] : []); } catch (e) { if (!isEmpty(e)) throw e; }
+      for (const f of staged) await rm(f.path, { force: true });
     }
+    if (skipped) throw new AdoError(`No Playwright report was found. ${skipped}`, 'Raise the limit in .env, then restart Proscenium.');
     throw new AdoError(`None of this build’s ${all.length} artifacts contain a Playwright report.`, 'Publish the blob, HTML or JSON report as a pipeline artifact.');
   }
 }

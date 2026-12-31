@@ -1,11 +1,18 @@
-import { useState } from 'react';
-import type { RunSummary } from '../../shared/types.ts';
-import { api, duration, plural, sourceLabel, useApi, when } from './api.ts';
+import { useEffect, useState } from 'react';
+import type { PipelineNews, RunSummary } from '../../shared/types.ts';
+import { ago, api, duration, plural, sourceLabel, useApi, when } from './api.ts';
 import { CountsBar, Mark, Problem, testCount } from './bits.tsx';
 import { HistoryChart } from './History.tsx';
 
-export function RunsPage({ onImport }: { onImport: () => void }) {
+function News({ news }: { news: PipelineNews | null }) {
+  if (news?.count) return <p className="note news"><span>{plural(news.count, 'new build')} with test reports in Azure DevOps{news.latest && `, ${news.count > 1 ? 'the latest ' : ''}finished ${ago(news.latest)}`}.</span> <a href="#/pipelines">See {news.count === 1 ? 'it' : 'them'} in Pipelines</a></p>;
+  if (news?.problem) return <p className="note news"><span>Couldn’t check for new builds. {news.problem}</span> <a href="#/pipelines">Open Pipelines</a></p>;
+  return null;
+}
+
+export function RunsPage({ news, arrived, onImport }: { news: PipelineNews | null; arrived: string; onImport: () => void }) {
   const { data: runs, error, reload } = useApi<RunSummary[]>('/api/runs');
+  useEffect(() => { if (arrived) reload(); }, [arrived, reload]);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const samples = async (method: 'POST' | 'DELETE') => {
@@ -31,6 +38,7 @@ export function RunsPage({ onImport }: { onImport: () => void }) {
         <p>Proscenium groups failures that share an error, so you can see what broke without reading every one. It takes blob, HTML and JSON reports, and zips with any of them inside.</p>
         <p className="actions"><button className="button large" onClick={onImport}>Choose files</button><button className="button quiet large" disabled={busy} onClick={() => void samples('POST')}>{busy ? 'Loading samples…' : 'Try it with sample runs'}</button></p>
         {problem && <p className="error" role="alert">{problem}</p>}
+        <News news={news} />
       </div>
     </main>
   );
@@ -39,6 +47,7 @@ export function RunsPage({ onImport }: { onImport: () => void }) {
   return (
     <main className="page">
       <header className="page-head"><h1>Runs</h1>{hasSamples && <p>Sample runs from a made-up outdoor shop are included. <button className="link" disabled={busy} onClick={() => void samples('DELETE')}>Remove samples</button></p>}</header>
+      <News news={news} />
       {problem && <p className="error" role="alert">{problem}</p>}
       {runs.length > 1 && <HistoryChart runs={runs} />}
       <table className="runs">

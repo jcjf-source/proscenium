@@ -8,7 +8,7 @@ import { runDoctor } from '../server/doctor.ts';
 import type { Config } from '../server/env.ts';
 import { jsonReport, samples, setup } from './helpers.ts';
 
-const base = (dataDir: string): Config => ({ port: 1, dataDir, maxUploadBytes: 5_000_000, testRepo: null, ado: { links: [], pat: null }, datadog: { site: null, apiKey: null, appKey: null, env: null, services: [] } });
+const base = (dataDir: string): Config => ({ port: 1, dataDir, maxUploadBytes: 5_000_000, updates: false, testRepo: null, ado: { links: [], pat: null }, datadog: { site: null, apiKey: null, appKey: null, env: null, services: [] } });
 async function start(t: TestContext, change: Partial<Config> = {}) {
   const s = await setup(t);
   const app = createApp(s.store, { ...base(join(s.dir, 'data')), ...change });

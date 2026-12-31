@@ -2,7 +2,7 @@
 
 **Goal:** given a test run, show which failures are real, flaky or environmental, with the evidence attached.
 
-The tests, Datadog and Azure DevOps are on a different machine from the one this is developed on. So settings live in `.env`, each stage works without the next one, and `npm run doctor` is the first thing to run over there.
+The tests, Datadog and Azure DevOps are on a different machine from the one this is developed on. So settings live in `.env`, each stage works without the next one, and the Connections page is the first thing to look at over there.
 
 ## 1. Import and group (built)
 
@@ -21,7 +21,7 @@ Grouping works on error text, so it finds patterns, not root causes. In the samp
 
 All of it is read-only. It was built from the public API documentation and tested against stand-ins, so expect to adjust something on first contact.
 
-**Before moving on:** run `npm run doctor` on the target machine, import a few real builds, and compare a cron dashboard with what Datadog and the cluster say.
+**Before moving on:** open the Connections page on the target machine, import a few real builds, and compare a cron dashboard with what Datadog and the cluster say.
 
 ## 3. Match failures to Datadog
 
