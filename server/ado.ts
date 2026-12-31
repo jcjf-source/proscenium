@@ -94,10 +94,10 @@ export async function aFewAtATime<T>(items: T[], work: (item: T, i: number) => P
 
 interface RawBuild {
   id: number; buildNumber: string; sourceBranch?: string; sourceVersion?: string; result?: string; finishTime?: string; reason?: string;
-  definition?: { name?: string }; triggerInfo?: Record<string, string>; _links?: { web?: { href?: string } };
+  definition?: { id?: number; name?: string }; triggerInfo?: Record<string, string>; _links?: { web?: { href?: string } };
 }
 
-export type RecentBuild = Pick<PipelineBuild, 'id' | 'number' | 'pipeline' | 'branch' | 'result' | 'finishedAt' | 'url'> & { external: string; /** Null when it hasn't been looked into. */ report: boolean | null; size: number | null; tests: Counts | null };
+export type RecentBuild = Pick<PipelineBuild, 'id' | 'number' | 'pipeline' | 'branch' | 'result' | 'finishedAt' | 'url'> & { external: string; pipelineKey: string | null; /** Null when it hasn't been looked into. */ report: boolean | null; size: number | null; tests: Counts | null };
 /** How many of the newest builds to check for a report, whether or not they're new. */
 const LOOK_INTO = 12;
 
@@ -223,9 +223,10 @@ export class AdoClient {
 
   externalId(link: AdoLink, build: number) { return `${link.base}/${link.project}/${build}`.toLowerCase(); }
 
-  private toBuild(link: AdoLink, b: RawBuild): Omit<PipelineBuild, 'artifacts' | 'hasReport' | 'runId' | 'isNew'> {
+  private toBuild(link: AdoLink, b: RawBuild): Omit<PipelineBuild, 'artifacts' | 'hasReport' | 'runId' | 'isNew'> & { /** Which pipeline it belongs to, whichever link it was found by. */ pipelineKey: string | null } {
     const pr = b.triggerInfo?.['pr.number'] ?? b.sourceBranch?.match(/^refs\/pull\/(\d+)\//)?.[1] ?? null;
     return {
+      pipelineKey: b.definition?.id ? `${link.base}/${link.project}/pipeline ${b.definition.id}`.toLowerCase() : null,
       id: b.id, number: b.buildNumber, pipeline: b.definition?.name ?? 'Pipeline', result: b.result ?? 'unknown', commit: b.sourceVersion ?? null,
       branch: (pr && b.triggerInfo?.['pr.sourceBranch']?.replace(/^refs\/heads\//, '')) || (pr ? `PR ${pr}` : b.sourceBranch?.replace(/^refs\/(heads|tags)\//, '') ?? null),
       finishedAt: b.finishTime ? Date.parse(b.finishTime) : null,
@@ -267,7 +268,7 @@ export class AdoClient {
     const raw = await this.rawBuilds(link);
     const out: RecentBuild[] = new Array(raw.length);
     await aFewAtATime(raw, async (b, i) => {
-      const { id, number, pipeline, branch, result, finishedAt, url } = this.toBuild(link, b);
+      const { id, number, pipeline, branch, result, finishedAt, url, pipelineKey } = this.toBuild(link, b);
       const external = this.externalId(link, id);
       let found = this.reports.get(external);
       if (!found && (i < LOOK_INTO || (finishedAt ?? 0) > since)) {
@@ -282,7 +283,7 @@ export class AdoClient {
       // A build that succeeded has nothing to weigh up.
       const unsure = i < LOOK_INTO && (result === 'failed' || result === 'partiallySucceeded');
       if (unsure && !this.totals.has(external)) await this.testTotals(link, id).then(t => this.totals.set(external, t), () => { /* asks again next time */ });
-      out[i] = { external, id, number, pipeline, branch, result, finishedAt, url, report: found?.has ?? null, size: found?.size ?? null, tests: this.totals.get(external) ?? null };
+      out[i] = { external, pipelineKey, id, number, pipeline, branch, result, finishedAt, url, report: found?.has ?? null, size: found?.size ?? null, tests: this.totals.get(external) ?? null };
     });
     return out.sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0));
   }

@@ -5,16 +5,16 @@ import { CountsBar, Headline, Legend, Mark, Problem, testCount } from './bits.ts
 import { Affects, FigureNotes } from './RuleBits.tsx';
 import { TestMap } from './TestMap.tsx';
 
-function seen(cause: Cause) {
+function seen(cause: Cause, pipeline: boolean) {
   const before = cause.history.slice(0, -1);
   if (!before.length) return 'No earlier runs to compare';
   if (cause.isNew) return 'New in this run';
-  return `Also in ${before.filter(h => h.count).length} of the last ${plural(before.length, 'run')}`;
+  return `Also in ${before.filter(h => h.count).length} of ${pipeline ? 'this pipeline’s' : 'the'} last ${plural(before.length, 'run')}`;
 }
 
-function CauseHistory({ cause }: { cause: Cause }) {
+function CauseHistory({ cause, pipeline }: { cause: Cause; pipeline: boolean }) {
   const max = Math.max(...cause.history.map(h => h.count), 1);
-  return <span className="cause-history" role="img" aria-label={seen(cause)}>{cause.history.map((h, i) => <i key={h.runId} title={`${h.runName}: ${plural(h.count, 'test')}`} className={`${h.count ? 'hit' : ''} ${i === cause.history.length - 1 ? 'now' : ''}`} style={{ height: h.count ? 6 + (h.count / max) * 16 : 3 }} />)}</span>;
+  return <span className="cause-history" role="img" aria-label={seen(cause, pipeline)}>{cause.history.map((h, i) => <i key={h.runId} title={`${h.runName}: ${plural(h.count, 'test')}`} className={`${h.count ? 'hit' : ''} ${i === cause.history.length - 1 ? 'now' : ''}`} style={{ height: h.count ? 6 + (h.count / max) * 16 : 3 }} />)}</span>;
 }
 
 const tested = (c: Cause) => [c.failed && `${c.failed} failed`, c.flaky && `${c.flaky} flaky`].filter(Boolean).join(', ');
@@ -71,8 +71,8 @@ export function RunPage({ id, pattern }: { id: string; pattern?: string }) {
           <ul>{(everyPattern ? causes : causes.slice(0, 6)).map(c => (
             <li key={c.fingerprint}><button aria-pressed={selected?.fingerprint === c.fingerprint} onClick={() => setPicked(c.fingerprint)}>
               <Mark outcome={c.failed ? 'failed' : 'flaky'} size={16} />
-              <span><b><Headline text={c.headline} /></b><small>{[tested(c), seen(c), ...areaNames(c).slice(0, 2)].join(' · ')}</small></span>
-              <CauseHistory cause={c} />
+              <span><b><Headline text={c.headline} /></b><small>{[tested(c), seen(c, run.links.length > 0), ...areaNames(c).slice(0, 2)].join(' · ')}</small></span>
+              <CauseHistory cause={c} pipeline={run.links.length > 0} />
             </button></li>))}
           </ul>
           {causes.length > 6 && !everyPattern && <button className="link more" onClick={() => setEveryPattern(true)}>Show all {causes.length} patterns</button>}

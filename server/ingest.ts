@@ -12,7 +12,7 @@ import type { SourceKind } from '../shared/types.ts';
 
 export interface StagedFile { path: string; name: string }
 export interface ImportOptions {
-  name?: string; branch?: string; commit?: string; isSample?: boolean; startedAt?: number; externalId?: string; sourceUrl?: string; warnings?: string[];
+  name?: string; branch?: string; commit?: string; isSample?: boolean; startedAt?: number; externalId?: string; sourceUrl?: string; /** Which pipeline made it, however it was linked to. */ pipeline?: string; warnings?: string[];
   /** Ignore files with no report in them, as long as another file has one. */
   skipEmpty?: boolean;
   /** The test this is a local rerun of. Kept apart from other runs. */
@@ -258,9 +258,9 @@ export class Store {
     const addAttachment = db.prepare('INSERT INTO attachments (attempt_id, name, content_type, sha, size) VALUES (?,?,?,?,?)');
     db.exec('BEGIN');
     try {
-      db.prepare('INSERT INTO runs (id, name, imported_at, started_at, duration_ms, source, files, branch, commit_sha, pw_version, is_sample, warnings, global_errors, external_id, source_url, rerun_of) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(
+      db.prepare('INSERT INTO runs (id, name, imported_at, started_at, duration_ms, source, files, branch, commit_sha, pw_version, is_sample, warnings, global_errors, external_id, source_url, rerun_of, pipeline) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(
         id, name, Date.now(), Math.round(options.startedAt ?? report.startedAt), report.durationMs, kind, JSON.stringify(parts > files.length ? [...files.map(f => f.name), `${parts} shards`] : files.map(f => f.name)),
-        options.branch ?? report.branch, report.commit ?? options.commit ?? null, report.version, options.isSample ? 1 : 0, JSON.stringify(warnings), JSON.stringify(report.globalErrors.map(redact)), options.externalId ?? null, options.sourceUrl ?? null, options.rerunOf ?? null);
+        options.branch ?? report.branch, report.commit ?? options.commit ?? null, report.version, options.isSample ? 1 : 0, JSON.stringify(warnings), JSON.stringify(report.globalErrors.map(redact)), options.externalId ?? null, options.sourceUrl ?? null, options.rerunOf ?? null, options.pipeline ?? null);
       for (const test of report.tests) {
         const error = test.outcome === 'failed' || test.outcome === 'flaky' ? test.attempts.find(a => a.errors.length)?.errors[0] : undefined;
         const failing = test.outcome === 'failed' || test.outcome === 'flaky';

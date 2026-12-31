@@ -46,7 +46,7 @@ function Failing({ tile, stamp }: Shared) {
     <ul className="lines">{shown.map(i => {
       const [first] = i.where;
       return <li key={i.fingerprint}><Mark outcome="failed" /><div><a href={i.tests === 1 ? `#/tests/${first.testId}` : `#/runs/${first.runId}/${i.fingerprint}`}><Headline text={i.headline} /></a>
-        <small>{i.tests === 1 ? first.title : plural(i.tests, 'test')} · {i.where.length > 2 ? plural(i.where.length, 'pipeline') : i.where.map(w => w.name).join(', ')} · {i.isNew ? <b>New</b> : i.streak > 1 ? `${i.streak} runs in a row` : 'First run seen'}</small></div></li>;
+        <small>{i.tests === 1 ? first.title : plural(i.tests, 'test')} · {i.where.length > 2 ? plural(i.where.length, 'pipeline') : i.where.map(w => w.name).join(', ')} · {i.isNew ? <b>New</b> : i.streak > 1 ? `${i.streak} runs in a row` : i.compared ? 'Seen before' : 'No earlier runs to compare'}</small></div></li>;
     })}</ul>
     {data.items.length > shown.length && <Quiet>And {data.items.length - shown.length} more.</Quiet>}
   </>;

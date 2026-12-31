@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Db } from './db.ts';
+import { earlierRuns, isNew } from './history.ts';
 import type { Book } from './domain.ts';
 import { ImportError } from './archive.ts';
 import { getRun } from './queries.ts';
@@ -52,16 +53,17 @@ const sampleFlag = (db: Db) => (db.prepare('SELECT 1 FROM runs WHERE is_sample =
 
 /** The newest imported run of each pipeline, with the ones before it. Without any, the newest run there is. */
 function latest(db: Db, sources: Source[], everything: boolean): Latest[] {
-  const runs = db.prepare('SELECT r.* FROM runs r JOIN run_links l ON l.run_id = r.id WHERE l.link = ? AND r.rerun_of IS NULL ORDER BY r.started_at DESC, r.imported_at DESC LIMIT ?');
+  const runs = db.prepare('SELECT r.* FROM runs r JOIN run_links l ON l.run_id = r.id WHERE l.link = ? AND r.rerun_of IS NULL ORDER BY r.started_at DESC, r.imported_at DESC LIMIT 1');
+  const before = (run: Row) => earlierRuns(db, { id: run.id, startedAt: run.started_at }, STREAK).map(r => r.id);
   const found: Latest[] = [];
   for (const { id, name } of sources) {
-    const [run, ...earlier] = runs.all(id, STREAK) as Row[];
+    const run = runs.get(id) as Row | undefined;
     // Two links can cover the same pipeline.
-    if (run && !found.some(f => f.run.id === run.id)) found.push({ run, name, earlier: earlier.map(r => r.id) });
+    if (run && !found.some(f => f.run.id === run.id)) found.push({ run, name, earlier: before(run) });
   }
   if (found.length || !everything) return found;
-  const [run, ...earlier] = db.prepare('SELECT * FROM runs WHERE is_sample = ? AND rerun_of IS NULL ORDER BY started_at DESC, imported_at DESC LIMIT ?').all(sampleFlag(db), STREAK) as Row[];
-  return run ? [{ run, name: run.name, earlier: earlier.map(r => r.id) }] : [];
+  const run = db.prepare('SELECT * FROM runs WHERE is_sample = ? AND rerun_of IS NULL ORDER BY started_at DESC, imported_at DESC LIMIT 1').get(sampleFlag(db)) as Row | undefined;
+  return run ? [{ run, name: run.name, earlier: before(run) }] : [];
 }
 
 /** What's failing in the latest results, with the same error in several pipelines counted once. */
@@ -69,15 +71,18 @@ export function failing(db: Db, sources: Source[], everything: boolean): Failing
   const runs = latest(db, sources, everything);
   const patterns = db.prepare("SELECT fingerprint, headline, COUNT(*) n, MIN(id) test, title FROM tests WHERE run_id = ? AND outcome = 'failed' AND fingerprint IS NOT NULL GROUP BY fingerprint");
   const had = db.prepare("SELECT 1 FROM tests WHERE run_id = ? AND fingerprint = ? AND outcome = 'failed' LIMIT 1");
+  // Flaky tests count here, as they do on the run's page.
+  const count = db.prepare('SELECT COUNT(*) n FROM tests WHERE run_id = ? AND fingerprint = ?');
   const items = new Map<string, FailingView['items'][number]>();
   for (const { run, name, earlier } of runs) {
     for (const p of patterns.all(run.id) as Row[]) {
       const since = earlier.findIndex(id => !had.get(id, p.fingerprint));
       const streak = 1 + (since === -1 ? earlier.length : since);
-      const item: FailingView['items'][number] = items.get(p.fingerprint) ?? { fingerprint: p.fingerprint, headline: p.headline, tests: 0, streak: 0, isNew: false, where: [] };
+      const item: FailingView['items'][number] = items.get(p.fingerprint) ?? { fingerprint: p.fingerprint, headline: p.headline, tests: 0, streak: 0, isNew: false, compared: false, where: [] };
       item.tests += p.n;
       item.streak = Math.max(item.streak, streak);
-      item.isNew = item.streak === 1 && earlier.length > 0;
+      // In several pipelines, it's only new if it's new in all that have earlier runs.
+      if (earlier.length) { item.isNew = isNew(earlier.map(id => (count.get(id, p.fingerprint) as Row).n)) && (item.isNew || !item.compared); item.compared = true; }
       item.where.push({ runId: run.id, name, tests: p.n, testId: p.test, title: p.title });
       items.set(p.fingerprint, item);
     }

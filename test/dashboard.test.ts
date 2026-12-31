@@ -5,7 +5,7 @@ import { test, type TestContext } from 'node:test';
 import { createApp } from '../server/app.ts';
 import { readTiles } from '../server/dashboard.ts';
 import type { Config } from '../server/env.ts';
-import type { FailingView, FlakyView, PipelineFound, PipelineOverview, PipelineSource, RunSummary, Tile } from '../shared/types.ts';
+import type { FailingView, FlakyView, PipelineFound, PipelineOverview, PipelineSource, RunDetail, RunSummary, TestDetail, Tile } from '../shared/types.ts';
 import { meetsMark, passRate, rateText } from '../shared/pass.ts';
 import { readLines } from '../web/src/links.ts';
 import { fakeAdo } from './fake-ado.ts';
@@ -89,12 +89,58 @@ test('sums up what’s failing across pipelines, and which tests are flaky', asy
   const shared = view.items.find(i => i.where.length === 2)!;
   assert.deepEqual([shared.streak, shared.isNew], [2, false], 'in a2 and a3');
   assert.ok(!view.items.some(i => /Something else/.test(i.headline)), 'only pipelines, once there are some');
-  assert.equal((await get<FailingView>(`/api/dashboard/failing?pipelines=${b}`)).items.every(i => i.isNew), true);
+  assert.equal((await get<FailingView>(`/api/dashboard/failing?pipelines=${b}`)).items.some(i => i.isNew), false, 'b1 had the same error, in a test that passed on a retry');
   assert.deepEqual((await get<FailingView>('/api/dashboard/failing?pipelines=gone')).runs, []);
 
   const flaky = await get<FlakyView>(`/api/dashboard/flaky?pipelines=${a}&days=7`);
   assert.deepEqual([flaky.runs, flaky.tests.map(x => [x.title, x.flaky, x.runs])], [3, [['signs', 2, 3]]]);
   assert.equal((await get<FlakyView>('/api/dashboard/flaky?days=90')).tests[0].flaky, 3);
+});
+
+test('decides what’s new from the same pipeline only, and the same way everywhere', async t => {
+  const { get, run, settled } = await start(t, ['https://dev.azure.com/org/proj/_build?definitionId=1', 'https://dev.azure.com/org/proj/_build?definitionId=2']);
+  const [a, b] = (await settled()).pipelines.map(p => p.id);
+  const both = async (id: string, link: string) => {
+    const [cause] = (await get<RunDetail>(`/api/runs/${id}`)).causes, [item] = (await get<FailingView>(`/api/dashboard/failing?pipelines=${link}`)).items;
+    assert.equal(cause.isNew, item.isNew, 'both pages agree');
+    assert.equal(cause.history.length > 1, item.compared);
+    return cause;
+  };
+  await run('a1', 9, { pays: 'passed' }, a);
+  await run('b1', 8, { pays: 'failed' }, b);
+  const a2 = await run('a2', 7, { pays: 'failed' }, a), first = await both(a2, a);
+  assert.deepEqual([first.isNew, first.history.map(h => h.runName)], [true, ['a1', 'a2']], 'failing in another pipeline doesn’t make it old');
+  assert.deepEqual((await get<TestDetail>(`/api/tests/${first.testIds[0]}`)).history.map(h => h.runName), ['a1', 'a2']);
+  await run('a3', 6, { pays: 'passed' }, a);
+  assert.equal((await both(await run('a4', 5, { pays: 'failed' }, a), a)).isNew, false, 'it came back, so it isn’t new');
+  await run('b2', 4, { pays: 'passed' }, b);
+  const alone = await start(t), [x] = (await alone.settled()).pipelines;
+  assert.equal(x, undefined);
+  const only = (await alone.get<RunDetail>(`/api/runs/${await alone.run('one', 1, { pays: 'failed' })}`)).causes[0];
+  assert.deepEqual([only.isNew, only.history.length], [false, 1], 'with nothing earlier, there’s no telling');
+});
+
+test('a flaky test that starts failing isn’t new, and a whole-project link doesn’t mix its pipelines', async t => {
+  const { get, run, settled, db, call } = await start(t, ['https://dev.azure.com/org/proj']);
+  const [wide] = (await settled()).pipelines.map(p => p.id), set = db.prepare('UPDATE runs SET pipeline = ? WHERE id = ?');
+  set.run('one', await run('one 1', 5, { pays: 'flaky' }, wide));
+  set.run('two', await run('two 1', 4, { pays: 'passed' }, wide));
+  const one = await run('one 2', 3, { pays: 'failed' }, wide), two = await run('two 2', 2, { pays: 'failed' }, wide);
+  set.run('one', one); set.run('two', two);
+  const cause = async (id: string) => (await get<RunDetail>(`/api/runs/${id}`)).causes[0];
+  assert.deepEqual([(await cause(one)).isNew, (await cause(one)).history.map(h => h.runName)], [false, ['one 1', 'one 2']]);
+  assert.deepEqual([(await cause(two)).isNew, (await cause(two)).history.map(h => h.runName)], [true, ['two 1', 'two 2']]);
+
+  // Real imports record their pipeline, and older ones are filled in at the next check.
+  await call('/api/downloads', 'POST', { source: wide, builds: [505] });
+  const kept = () => db.prepare('SELECT pipeline FROM runs WHERE external_id IS NOT NULL').get() as { pipeline: string | null } | undefined;
+  for (let i = 0; i < 500 && !kept(); i++) await new Promise(r => setTimeout(r, 20));
+  assert.match(kept()!.pipeline!, /org\/proj\/pipeline 1$/);
+  await settled();
+  db.exec('UPDATE runs SET pipeline = NULL WHERE external_id IS NOT NULL');
+  await call('/api/pipelines/overview', 'POST');
+  for (let i = 0; i < 200 && !kept()!.pipeline; i++) await new Promise(r => setTimeout(r, 20));
+  assert.match(kept()!.pipeline!, /pipeline 1$/);
 });
 
 test('keeps a dashboard layout, and refuses one it can’t show', async t => {

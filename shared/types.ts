@@ -139,7 +139,7 @@ export interface Tile {
 }
 export interface FailingView {
   runs: { id: string; name: string; startedAt: number }[];
-  items: { fingerprint: string; headline: string; tests: number; /** Runs in a row it has failed in, up to this one. */ streak: number; isNew: boolean; where: { runId: string; name: string; tests: number; testId: number; title: string }[] }[];
+  items: { fingerprint: string; headline: string; tests: number; /** Runs in a row it has failed in, up to this one. */ streak: number; isNew: boolean; /** Whether there were earlier runs of its pipelines to compare with. */ compared: boolean; where: { runId: string; name: string; tests: number; testId: number; title: string }[] }[];
 }
 export interface FlakyView { runs: number; tests: { testId: number; title: string; file: string; project: string; runs: number; flaky: number; failed: number }[] }
 export interface AreaTotal { id: string; name: string; failed: number; flaky: number; where: { runId: string; name: string }[] }

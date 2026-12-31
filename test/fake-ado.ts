@@ -8,11 +8,11 @@ const manifest = JSON.parse(await readFile(join(samples, 'manifest.json'), 'utf8
 export function fakeAdo(origin = 'https://dev.azure.com', download?: (file: string, signal?: AbortSignal | null) => Response | undefined | Promise<Response | undefined>) {
   const log: { url: string; authorization: string | null }[] = [];
   const builds = manifest.map((m, i) => ({
-    id: 500 + i, buildNumber: `20261231.${i + 1}`, definition: { name: i === 4 ? 'PR checks' : 'Nightly UI tests' }, result: i > 3 || i === 2 ? 'failed' : 'succeeded',
+    id: 500 + i, buildNumber: `20261231.${i + 1}`, definition: i === 4 ? { id: 3, name: 'PR checks' } : { id: 1, name: 'Nightly UI tests' }, result: i > 3 || i === 2 ? 'failed' : 'succeeded',
     sourceBranch: i === 4 ? 'refs/pull/318/merge' : 'refs/heads/main', sourceVersion: 'a'.repeat(40), finishTime: m.startedAt, triggerInfo: i === 4 ? { 'pr.number': '318', 'pr.sourceBranch': 'refs/heads/feature/product-page' } : {},
     files: m.files,
   }));
-  const plain = { ...builds[0], id: 600, buildNumber: '20261231.9', definition: { name: 'Deploy' }, files: [] as string[] };
+  const plain = { ...builds[0], id: 600, buildNumber: '20261231.9', definition: { id: 2, name: 'Deploy' }, files: [] as string[] };
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8' } });
   const handler = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = new URL(String(input));

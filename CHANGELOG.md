@@ -2,6 +2,11 @@
 
 The section for a version becomes its release notes, and is what people see in the app before they update. Keep it to plain bullet points.
 
+## 1.3.2
+
+- Fixed failures being called new, or seen before, by comparing them with other pipelines. A run is now only compared with earlier runs of its own pipeline, and the dashboard and run page always agree
+- "Past results" on a test's page, and the last time it passed, now come from the same pipeline too
+
 ## 1.3.1
 
 - The Test suite page now asks your own Playwright for its tests, the way the VS Code extension does, so it finds tests however they're made. No tests are run

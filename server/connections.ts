@@ -228,7 +228,9 @@ export class Connections {
   /** Ties imported builds to every pipeline they belong to, including ones added since. */
   private tie(id: string) {
     const add = this.store.db.prepare('INSERT OR IGNORE INTO run_links (run_id, link) SELECT id, ? FROM runs WHERE external_id = ?');
-    for (const b of this.found.get(id) ?? []) add.run(id, b.external);
+    // Runs imported before 1.3.2 didn't record their pipeline.
+    const name = this.store.db.prepare('UPDATE runs SET pipeline = ? WHERE external_id = ? AND pipeline IS NULL');
+    for (const b of this.found.get(id) ?? []) { add.run(id, b.external); if (b.pipelineKey) name.run(b.pipelineKey, b.external); }
   }
 
   private async check() {
@@ -324,7 +326,7 @@ export class Connections {
           while (job.samples[0][0] < now - SPEED_WINDOW * 2) job.samples.shift();
         },
       }, (files, b, warnings) => this.store.import(files, work, {
-        name: `${this.givenName(job.source) ?? b.pipeline} ${b.number}`, branch: b.branch ?? undefined, commit: b.commit ?? undefined, externalId: job.external, sourceUrl: b.url, warnings, skipEmpty: true,
+        name: `${this.givenName(job.source) ?? b.pipeline} ${b.number}`, branch: b.branch ?? undefined, commit: b.commit ?? undefined, externalId: job.external, sourceUrl: b.url, pipeline: b.pipelineKey ?? undefined, warnings, skipEmpty: true,
       }), e => e instanceof NoReportError);
       this.store.db.prepare('INSERT OR IGNORE INTO run_links (run_id, link) VALUES (?, ?)').run(run.id, job.source);
       for (const { id } of this.links()) this.tie(id);
